@@ -1,0 +1,10 @@
+*
+!.gitignore
+!README.*
+!build.ps1
+!Setup.iss
+!Source/
+!Source/**
+!.github/
+!.github/workflows/
+!.github/workflows/release.yml
