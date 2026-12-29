@@ -2,6 +2,7 @@ using System;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Collections.Generic;
 using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
@@ -10,8 +11,8 @@ using Btn=System.Windows.Controls.Button;
 
 // Keep the finish and optional set with each scan, including files picked up after a restart.
 internal static class ScanBatch {
-    static readonly Regex Prefix=new Regex(@"^Scan \d{4}-\d\d-\d\d \d{6} \d{3} - (Foil|Nonfoil)(?: - ([A-Z0-9]{2,12}))?(?: - Basic (Group[0-7][0-9A-F]{2}|Any|(?:Snow-Covered )?(?:Plains|Island|Swamp|Mountain|Forest)|Wastes))?\z",RegexOptions.CultureInvariant);
-    public static string Create(string finish,string code="",string land=""){
+    static readonly Regex Prefix=new Regex(@"^(?:Webcam )?Scan \d{4}-\d\d-\d\d \d{6} \d{3} - (Foil|Nonfoil)(?: - ([A-Z0-9]{2,12}))?(?: - Basic (Group[0-7][0-9A-F]{2}|Any|(?:Snow-Covered )?(?:Plains|Island|Swamp|Mountain|Forest)|Wastes))?(?: - Match ([WUBRGC]+|Any) (Creature|Instant|Sorcery|Artifact|Enchantment|Land|Planeswalker|Battle|Kindred|Any))?\z",RegexOptions.CultureInvariant);
+    public static string Create(string finish,string code="",string land="",string criteria=""){
         if(finish!="Foil"&&finish!="Nonfoil")throw new ArgumentException("Choose a batch finish.");
         if(code!=""&&!SetDirectory.Valid(code))throw new ArgumentException("Invalid set code.");
         if(land.Contains("+")){
@@ -19,7 +20,7 @@ internal static class ScanBatch {
             foreach(var name in selected){int index=Array.IndexOf(LandChoices,name);if(index<1)throw new ArgumentException("Unknown basic land.");mask|=1<<(index-1);}
             land="Group"+mask.ToString("X3",CultureInfo.InvariantCulture);
         }
-        return "Scan "+DateTime.Now.ToString("yyyy-MM-dd HHmmss fff",CultureInfo.InvariantCulture)+" - "+finish+(code==""?"":" - "+code)+(land==""?"":" - Basic "+land);
+        return "Scan "+DateTime.Now.ToString("yyyy-MM-dd HHmmss fff",CultureInfo.InvariantCulture)+" - "+finish+(code==""?"":" - "+code)+(land==""?"":" - Basic "+land)+(criteria==""?"":" - Match "+criteria);
     }
     public static string FileName(string batch,int page){
         if(!Prefix.IsMatch(batch)||page<1)throw new ArgumentException("Invalid scanner batch.");
@@ -32,7 +33,17 @@ internal static class ScanBatch {
     }
     internal static readonly string[] LandChoices={"Any","Plains","Island","Swamp","Mountain","Forest","Wastes","Snow-Covered Plains","Snow-Covered Island","Snow-Covered Swamp","Snow-Covered Mountain","Snow-Covered Forest"};
     internal static bool Allows(ScryfallCard p,string land){return string.IsNullOrEmpty(land)||(p.type_line??"").IndexOf("Basic",StringComparison.OrdinalIgnoreCase)>=0&&(p.type_line??"").IndexOf("Land",StringComparison.OrdinalIgnoreCase)>=0&&(land=="Any"||land.Split((char)43).Contains(p.name,StringComparer.OrdinalIgnoreCase));}
+    internal static Func<ScryfallCard,int> Priority(string source){
+        string color=Part(source??"",4),type=Part(source??"",5);
+        bool wantsColor=color!=""&&color!="Any", wantsType=type!=""&&type!="Any";
+        return p=>{
+            bool colorMatch=wantsColor&&p.color_identity!=null&&(color=="C"?p.color_identity.Length==0:
+                p.color_identity.Length==color.Length&&p.color_identity.All(c=>color.Contains(c)));
+            return (colorMatch?1:0)+(wantsType&&MainApp.CardTypes(p.type_line).Contains(type)?1:0);
+        };
+    }
     public static string BatchId(string file){return Part(file,0);}
+    internal static bool IsWebcam(string file){return (Path.GetFileName(file)??"").StartsWith("Webcam Scan ",StringComparison.Ordinal);}
     public static string Finish(string file){return Part(file,1);}
     public static string SetCode(string file){return Part(file,2);}
     static string Part(string file,int group){
@@ -56,7 +67,7 @@ internal partial class MainApp {
             sheen.GradientStops.Add(new GradientStop(Ink("#8299F4").Color,1));
             face.Background=sheen;
         }
-        var star=Txt("✦",21,finish=="Foil"?"#40334F":"#C7B6FF");
+        var star=Txt("Γ£ª",21,finish=="Foil"?"#40334F":"#C7B6FF");
         star.HorizontalAlignment=HorizontalAlignment.Center;face.Child=star;
         var content=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Center};
         content.Children.Add(face);
@@ -65,8 +76,9 @@ internal partial class MainApp {
         System.Windows.Automation.AutomationProperties.SetName(button,finish);
         return button;
     }
-    Tuple<string,string,string,int,string> ChooseBatch(bool manual,Action<Window> inspect=null){
-        var dialog=Popup("Binder Wisp  ·  Scan cards",512,360);
+    bool rearFoilBatch;
+    Tuple<string,string,string,int,string,string> ChooseBatch(bool manual,Action<Window> inspect=null,bool webcam=false){
+        var dialog=Popup("Binder Wisp  ┬╖  Scan cards",512,360);
         dialog.MinWidth=0;dialog.MinHeight=0;dialog.Width=512;
         dialog.ResizeMode=ResizeMode.NoResize;dialog.SizeToContent=SizeToContent.Height;
         dialog.ShowInTaskbar=false;
@@ -86,21 +98,33 @@ internal partial class MainApp {
         foreach(string name in ScanBatch.LandChoices.Skip(1))options.Children.Add(new CheckBox{Content=name,Foreground=Ink("#E2E7EA"),Margin=new Thickness(3,4,9,4)});
         layout.Children.Add(options);
         Func<string> selectedLands=()=>string.Join("+",options.Children.OfType<CheckBox>().Where(x=>x.IsChecked==true).Select(x=>(string)x.Content));
+        var colors=new ComboBox();colors.Items.Add(new ComboBoxItem{Content="Any identity",Tag="Any"});
+        string[] labels={"White","Blue","Black","Red","Green"};
+        foreach(int mask in Enumerable.Range(1,31).OrderBy(m=>Enumerable.Range(0,5).Count(i=>(m&(1<<i))!=0))){
+            var bits=Enumerable.Range(0,5).Where(i=>(mask&(1<<i))!=0).ToArray();
+            colors.Items.Add(new ComboBoxItem{Content=string.Join(" / ",bits.Select(i=>labels[i])),Tag=string.Concat(bits.Select(i=>"WUBRG"[i]))});
+        }
+        colors.Items.Add(new ComboBoxItem{Content="Colorless",Tag="C"});colors.SelectedIndex=0;
+        var cardType=new ComboBox{ItemsSource=new[]{"Any","Creature","Instant","Sorcery","Artifact","Enchantment","Land","Planeswalker","Battle","Kindred"},SelectedIndex=0};
+        layout.Children.Add(Pair(Field("Preferred color identity",colors),Field("Preferred card type",cardType)));
+        Func<string> criteria=()=>colors.SelectedIndex==0&&cardType.SelectedIndex==0?"":((ComboBoxItem)colors.SelectedItem).Tag+" "+cardType.SelectedItem;
         var resolution=new ComboBox{Name="Resolution",ItemsSource=new[]{300,600},SelectedIndex=1};
-        if(!manual)layout.Children.Add(Field("Scan resolution (DPI)",resolution));
-        var action=Txt(manual?"Choose a finish to open Epson settings":"Choose a finish to start scanning",13,"#C6C3D6",true);
+        if(!manual&&!webcam)layout.Children.Add(Field("Scan resolution (DPI)",resolution));
+        var rear=new CheckBox{Content="Foils: load opposite to nonfoils (scan both sides and skip the Magic back)",IsChecked=true,Foreground=Ink("#E2E7EA")};
+        if(!manual&&!webcam)layout.Children.Add(rear);
+        var action=Txt(webcam?"Choose a finish to open webcam capture":manual?"Choose a finish to open Epson settings":"Choose a finish to start scanning",13,"#C6C3D6",true);
         action.Margin=new Thickness(0,8,0,8);layout.Children.Add(action);
         var nonfoil=FinishButton("Nonfoil");var foil=FinishButton("Foil");
         Action update=delegate{options.Visibility=Visible(land.SelectedIndex==2);nonfoil.IsEnabled=foil.IsEnabled=location.Value!=null&&(land.SelectedIndex!=2||selectedLands()!="");};
         foreach(var box in options.Children.OfType<CheckBox>()){box.Checked+=delegate{update();};box.Unchecked+=delegate{update();};}
         land.SelectionChanged+=delegate{update();};location.Changed+=update;update();
         nonfoil.Click+=delegate{dialog.Tag="Nonfoil";dialog.DialogResult=true;};
-        foil.Click+=delegate{dialog.Tag="Foil";dialog.DialogResult=true;};
+        foil.Click+=delegate{rearFoilBatch=!manual&&!webcam&&rear.IsChecked==true;dialog.Tag="Foil";dialog.DialogResult=true;};
         layout.Children.Add(Pair(nonfoil,foil));
         var cancel=new Btn{Name="Cancel",Content="Cancel",IsCancel=true,Style=StyleOf("Flat"),
             HorizontalAlignment=HorizontalAlignment.Center,Margin=new Thickness(0,8,0,0)};
         layout.Children.Add(cancel);
         if(inspect!=null)inspect(dialog);
-        return dialog.ShowDialog()==true?Tuple.Create((string)dialog.Tag,picker.Code,location.Value,(int)resolution.SelectedItem,land.SelectedIndex==0?"":land.SelectedIndex==1?"Any":selectedLands()):null;
+        return dialog.ShowDialog()==true?Tuple.Create((string)dialog.Tag,picker.Code,location.Value,(int)resolution.SelectedItem,land.SelectedIndex==0?"":land.SelectedIndex==1?"Any":selectedLands(),criteria()):null;
     }
 }

@@ -26,7 +26,13 @@ internal partial class MainApp {
             .GroupBy(c=>c.Location??"",StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g=>g.Key,g=>g.Sum(c=>c.Quantity),StringComparer.OrdinalIgnoreCase);
         int unassigned;counts.TryGetValue("",out unassigned);
-        if(decks)AddLocationTab(null,"All decks",counts.Values.Sum()-unassigned);
+        if(decks){
+            host.Visibility=Visible(!DeckLibrary);
+            if(!DeckLibrary){
+                var back=new Btn{Content="All decks"};
+                back.Click+=delegate{Navigate("Decks","");};tabs.Children.Add(back);
+            }
+        }
 
         var places=cat.KnownLocations().Where(v=>Storage.IsDeck(v)==decks).ToList();
         if(!decks){
@@ -53,9 +59,14 @@ internal partial class MainApp {
                 }
                 return source.Where(c=>Storage.BoxOf(c.Location)==locationTab&&(sectionTab==null||c.Location==sectionTab));
             }
-        }else foreach(var place in places){
-            int count;counts.TryGetValue(place,out count);
-            AddLocationTab(place,decks?place.Substring(5):place,count);
+        }
+        if(decks&&friendRows==null&&Storage.IsDeck(locationTab)){
+            var selectedDeck=locationTab;
+            DeckBoardTools(tabs,selectedDeck);
+            var swap=new Btn{Content="Swap cards",ToolTip="Exchange cards between this deck and inventory"};
+            swap.Click+=delegate{ShowDeckSwap(selectedDeck);};tabs.Children.Add(swap);
+            var export=new Btn{Content="Import into Archidekt...",ToolTip="Copy the full deck with exact printings and quantities"};
+            export.Click+=delegate{ArchidektDeckImport(selectedDeck);};tabs.Children.Add(export);
         }
         if(locationTab!=null)return source.Where(c=>string.Equals(c.Location??"",locationTab,StringComparison.OrdinalIgnoreCase));
         return source.Where(c=>!string.IsNullOrEmpty(c.Location)&&Storage.IsDeck(c.Location)==decks);
@@ -72,14 +83,59 @@ internal partial class MainApp {
             Background=Ink(active?"#332B48":"#1B2928"),Margin=new Thickness(0,0,6,6),
             ToolTip=caption+"  ·  "+count+(count==1?" copy":" copies")};
         AutomationProperties.SetName(tab,tab.ToolTip+(active?" selected":""));
+        AttachLocationMenu(tab,key,subsection,letter);
         tab.Click+=delegate{if(letter){letterTab=key;locationTab=key==""?"":null;sectionTab=null;}else if(subsection)sectionTab=key;else{locationTab=key;sectionTab=null;}Filter();};
         Find<WrapPanel>(subsection?"SectionTabs":letter||section=="Decks"?"LocationTabs":"BoxTabs").Children.Add(tab);
+    }
+    void AttachLocationMenu(Btn tab,string key,bool subsection,bool letter){
+        bool deck=section=="Decks"&&Storage.IsDeck(key);
+        if((section=="Storage"||deck)&&friendRows==null&&!string.IsNullOrEmpty(key)&&
+            !(letter&&key=="Other locations")&&!(subsection&&key==Storage.BoxOf(key))){
+            string label=deck?key.Substring(5):key;
+            string kind=deck?"deck":letter?"folder":subsection?"section":Storage.IsSlot(key)?"box":"location";
+            var item=new MenuItem{Header="Delete "+kind+" "+label+"..."};
+            tab.ContextMenu=new ContextMenu();tab.ContextMenu.Items.Add(item);
+            if(!deck&&!letter&&!subsection&&Storage.IsSlot(key)&&!Storage.IsDrawerBox(key)&&cat.KnownLocations().Any(v=>Storage.BoxOf(v)==key&&v.Contains("("))){
+                var transfer=new MenuItem{Header="Transfer sections to drawer boxes..."};tab.ContextMenu.Items.Insert(0,transfer);
+                transfer.Click+=delegate{Try(()=>{
+                    if(scanning||busy||jobs.Count>0){Status("Finish scanning and recognition before transferring sections.");return;}
+                    var dialog=Popup("Transfer "+key+" sections",480,390);
+                    var panel=new StackPanel{Margin=new Thickness(18)};dialog.Content=panel;
+                    int suggested=Math.Max(0,cat.FirstTransferBox());
+                    var drawer=new ComboBox{ItemsSource=Enumerable.Range(65,26).Select(l=>((char)l).ToString()).ToArray(),SelectedItem=((char)(65+suggested/Storage.DrawerBoxes)).ToString()};
+                    var number=new ComboBox{ItemsSource=Enumerable.Range(1,Storage.DrawerBoxes).ToArray(),SelectedItem=1+suggested%Storage.DrawerBoxes};
+                    panel.Children.Add(Field("Destination drawer",drawer));panel.Children.Add(Field("First box",number));
+                    var preview=Txt("",14);panel.Children.Add(preview);
+                    Action update=()=>preview.Text=string.Join("\n",Enumerable.Range(1,5).Select(n=>{
+                        var src=key+"("+n+")";var dest=Catalog.TransferBox(drawer.SelectedItem.ToString()[0],(int)number.SelectedItem,n-1)??"Past Z Box 24";
+                        return src+"  →  "+dest+"    ("+cat.Live.Where(c=>Storage.Address(c.Location)==src).Sum(c=>c.Quantity)+" copies)";
+                    }));
+                    drawer.SelectionChanged+=delegate{update();};number.SelectionChanged+=delegate{update();};update();
+                    var apply=new Btn{Content="Transfer these sections"};panel.Children.Add(apply);
+                    apply.Click+=delegate{Try(()=>{cat.TransferSections(key,drawer.SelectedItem.ToString()[0],(int)number.SelectedItem);dialog.DialogResult=true;});};
+                    if(dialog.ShowDialog()==true){letterTab=drawer.SelectedItem.ToString();locationTab=sectionTab=null;Refresh();}
+                });};
+            }
+            if(deck){var rename=new MenuItem{Header="Rename deck"};rename.Click+=delegate{Try(()=>RenameDeck(key));};tab.ContextMenu.Items.Insert(0,rename);}
+            item.Click+=delegate{Try(()=>{
+                if(scanning||busy){Status("Finish the current scan or import before deleting storage.");return;}
+                Func<string,bool> scope=v=>string.Equals(letter?StorageGroup(Storage.BoxOf(v)):subsection?v:Storage.BoxOf(v),key,StringComparison.OrdinalIgnoreCase);
+                int copies=cat.Live.Where(c=>!string.IsNullOrWhiteSpace(c.Location)&&Storage.IsDeck(c.Location)==deck&&scope(c.Location)).Sum(c=>c.Quantity);
+                string prompt="Delete "+kind+" "+label+(letter?" and all storage inside it":!subsection&&Storage.IsSlot(key)?" and its sections":"")+"?\n\n"+copies+
+                    (copies==1?" collection copy will":" collection copies will")+" move to Unassigned. You can give them a new location later.";
+                if(MessageBox.Show(win,prompt,deck?"Delete deck":"Delete storage",MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
+                cat.DeleteStorage(scope,subsection?Storage.BoxOf(key):null,deck);
+                letterTab=locationTab=sectionTab=null;SetSelecting(false);Refresh();
+                Status("Deleted "+label+". "+copies+" copies moved to Unassigned.");
+            });};
+        }
     }
     void InitStorage(){
         Button("SelectCards").Click+=delegate{SetSelecting(!selecting);};
         Button("ClearSelection").Click+=delegate{selectedCards.Clear();UpdateSelection();};
         Button("SelectResults").Click+=delegate{selectedCards.UnionWith(matches);UpdateSelection();};
         Button("MoveCards").Click+=delegate{Try(()=>MoveSelected());};
+        Button("RemoveSelected").Click+=delegate{Try(()=>ConfirmRemoval(win,selectedCards,false));};
         Button("DeleteSelected").Click+=delegate{Try(()=>DeleteRemoved(win,selectedCards));};
     }
     void SetSelecting(bool enabled){
@@ -91,16 +147,21 @@ internal partial class MainApp {
         bool removed=section=="Removed";
         if(selectedCards.Count>0)selectedCards.IntersectWith(cat.Cards.Where(c=>c.Removed==removed));
         Button("SelectCards").ToolTip=removed?"Select removed entries for permanent deletion. You can also Ctrl-click a card.":
-            "Select cards to move them to storage or a deck. You can also Ctrl-click a card.";
+            "Select cards for bulk actions. You can also Ctrl-click a card.";
         Button("SelectCards").Content=selecting?"Cancel selection":"Select cards";
         Find<Border>("SelectionBar").Visibility=Visible(selecting);
         var count=selectedCards.Count;
+        int pendingSelected=selectedCards.Count(c=>c.NeedsAttention&&!c.Removed);
+        Button("RetryReview").Content=selecting?"Retry selected ("+pendingSelected+")":"Retry recognition";
+        Button("RetryReview").IsEnabled=!selecting||pendingSelected>0;
         var hidden=count-matches.Count(c=>selectedCards.Contains(c));
         Label("SelectionCount").Text=count+" selected"+(hidden>0?"  ·  "+hidden+" outside filter":"");
         Label("SelectionCount").ToolTip="All selected cards stay selected across searches and pages.";
         Button("ClearSelection").IsEnabled=count>0;
         Button("MoveCards").Visibility=Visible(!removed);
         Button("MoveCards").IsEnabled=!removed&&count>0;
+        Button("RemoveSelected").Visibility=Visible(!removed&&!Trading&&friendRows==null);
+        Button("RemoveSelected").IsEnabled=count>0;
         Button("DeleteSelected").Visibility=Visible(removed);
         Button("DeleteSelected").IsEnabled=removed&&count>0;
         Button("SelectResults").IsEnabled=matches.Any(c=>!selectedCards.Contains(c));

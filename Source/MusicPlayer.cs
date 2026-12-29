@@ -19,16 +19,9 @@ internal partial class MainApp {
         op.Completed=(operation,status)=>{try{done.TrySetResult(operation.GetResults());}catch(Exception e){done.TrySetException(e);}};
         return done.Task;
     }
-    static void OpenMusicWindow(){
-        var folders=new[]{Environment.SpecialFolder.ProgramFilesX86,Environment.SpecialFolder.ProgramFiles,Environment.SpecialFolder.LocalApplicationData};
-        var browsers=new[]{@"Microsoft\Edge\Application\msedge.exe",@"Google\Chrome\Application\chrome.exe"};
-        var browser=browsers.SelectMany(name=>folders.Select(folder=>Path.Combine(Environment.GetFolderPath(folder),name))).FirstOrDefault(File.Exists);
-        if(browser==null)throw new InvalidOperationException("Install Edge or Chrome to open the dedicated YouTube Music window.");
-        Process.Start(new ProcessStartInfo(browser,"--app=https://music.youtube.com/"){UseShellExecute=false});
-    }
     void InitMusic(){
-        Button("MusicOpen").Click+=delegate{Navigate("Music","");};
-        Button("MusicAccount").Click+=delegate{Try(OpenMusicWindow);};
+        Button("MusicOpen").Click+=delegate{Navigate("YouTube","");};
+        Button("VideoExpand").Click+=delegate{Navigate("YouTube","");};
         Button("MusicSource").Click+=async delegate{await ChooseMusic();};
         Button("MusicToggle").Click+=async delegate{await ControlMusic("toggle");};
         Button("MusicNext").Click+=async delegate{await ControlMusic("next");};
@@ -56,7 +49,7 @@ internal partial class MainApp {
                 var item=new MenuItem{Header=string.IsNullOrWhiteSpace(title)?name:title+"  ·  "+name};
                 var chosen=session;item.Click+=async delegate{SetMusicSession(chosen);await RefreshMusic();};menu.Items.Add(item);
             }
-            if(menu.Items.Count==0)menu.Items.Add(new MenuItem{Header="Start a song in YouTube Music, then reconnect",IsEnabled=false});
+            if(menu.Items.Count==0)menu.Items.Add(new MenuItem{Header="Play a video in YouTube, then reconnect",IsEnabled=false});
             if(musicSession!=null){var off=new MenuItem{Header="Disconnect player"};off.Click+=delegate{SetMusicSession(null);};menu.Items.Add(off);}
             menu.IsOpen=true;
         }catch(Exception){Label("MusicTrack").Text="Windows media sessions are unavailable";}

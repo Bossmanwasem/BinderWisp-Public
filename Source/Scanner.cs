@@ -87,13 +87,25 @@ internal sealed class Scanner : IDisposable {
             }finally{GlobalUnlock(h);}
         }finally{GlobalFree(h);}
     }
+    bool foilDuplex;
+    int TransferLimit { get { return foilDuplex && pageLimit>0 ? checked(pageLimit*2) : pageLimit; } }
     void Configure(){
         if(ReadCap(0x100E,Get)==0)throw new Exception("The Epson driver requires its settings window. Use Shift + Scan cards for manual scanning.");
         WriteCap(Indicators,Bool,0);
         WriteCap(Feeder,Bool,1);
-        WriteCap(Duplex,Bool,0);
+        WriteCap(Duplex,Bool,foilDuplex?1:0);
+        if(foilDuplex){
+            // Suppressing a side would shift every subsequent front/back pair.
+            const ushort discardBlank=0x1134;
+            var discard=ReadCap(discardBlank);
+            if(discard.HasValue&&discard.Value!=-2&&discard.Value!=65534){
+                WriteCap(discardBlank,Int16,-2);
+                discard=ReadCap(discardBlank);
+                if(discard!=-2&&discard!=65534)throw new IOException("Could not disable blank-page skipping for paired scans.");
+            }
+        }
         WriteCap(AutoFeed,Bool,1);
-        WriteCap(1,Int16,pageLimit);
+        WriteCap(1,Int16,TransferLimit);
         WriteCap(TransferMode,UInt16,0);
         WriteCap(PixelType,UInt16,2);
         WriteCap(0x1101,Fix32,100); // ICAP_BRIGHTNESS, modest lift on the -1000..1000 TWAIN scale.
@@ -102,15 +114,17 @@ internal sealed class Scanner : IDisposable {
         WriteCap(XRes,Fix32,Dpi);
         WriteCap(YRes,Fix32,Dpi);
         var units=ReadCap(Units);var x=ReadCap(XRes);var y=ReadCap(YRes);
-        if(units!=0||x!=Dpi||y!=Dpi)throw new Exception("The scanner could not confirm 600 × 600 dpi. No cards were fed. Hold Shift while clicking Scan cards to use Epson's settings.");
-        if(ReadCap(Duplex)==1)throw new Exception("Could not switch to single-sided scanning. Use Shift + Scan cards to check the Epson settings.");
+        if(units!=0||x!=Dpi||y!=Dpi)throw new Exception("The scanner could not confirm 600 ├ù 600 dpi. No cards were fed. Hold Shift while clicking Scan cards to use Epson's settings.");
+        if(foilDuplex&&ReadCap(Duplex)!=1)throw new IOException("The driver could not confirm two-sided scanning. No cards were fed.");
+        if(!foilDuplex&&ReadCap(Duplex)==1)throw new Exception("Could not switch to single-sided scanning. Use Shift + Scan cards to check the Epson settings.");
         if(ReadCap(PixelType)!=2)throw new Exception("The scanner did not confirm color mode. Use Shift + Scan cards to check the Epson settings.");
         ReadCap(AutoCrop);ReadCap(AutoFeed);
         if(probing)Console.WriteLine("Confirmed "+Dpi+" x "+Dpi+" dpi RGB.");
     }
     int pageLimit=-1;
     bool probing,quick;
-    public void Run(string target,bool manual=false,bool probe=false,string batch=null,int limit=-1,int dpi=600){
+    public void Run(string target,bool manual=false,bool probe=false,string batch=null,int limit=-1,int dpi=600,bool foilDuplex=false){
+        this.foilDuplex=foilDuplex;
         pageLimit=limit; Dpi=dpi; if(dpi!=300&&dpi!=600)throw new ArgumentException("Unsupported resolution.");
         probing=probe;quick=!manual;
         var available=List();
@@ -140,7 +154,7 @@ internal sealed class Scanner : IDisposable {
             Configure();
         }
         if(pageLimit>0){
-            if(manual||ReadCap(1)!=pageLimit||ReadCap(Duplex)==1)
+            if(manual||ReadCap(1)!=TransferLimit||(!foilDuplex&&ReadCap(Duplex)==1))
                 throw new IOException("The driver could not confirm the section feed limit. No scan was started.");
         }
         if(probe)return;
@@ -160,7 +174,7 @@ internal sealed class Scanner : IDisposable {
     }
     void Transfer(string target,string batch){
         pending=true;
-        int n=0;
+        int n=0;byte[] first=null;
         while(pending){
             Clear(value);
             Check(Dsm(app,source,2,0x101,Get,value),"Could not read scan information");
@@ -169,7 +183,7 @@ internal sealed class Scanner : IDisposable {
                 throw new Exception("The driver changed the resolution during transfer. Check Epson settings with Shift + Scan cards.");
             Clear(value);
             var result=Dsm(app,source,2,0x104,Get,value);
-            if(result==3)return;
+            if(result==3){if(first!=null)throw new IOException("Only one side arrived. Rescan the last foil.");return;}
             if(result!=6)throw new Exception("Image transfer failed ("+result+").");
             var h=Marshal.ReadIntPtr(value);
             if(h==IntPtr.Zero)throw new Exception("Scanner returned an empty image.");
@@ -179,11 +193,27 @@ internal sealed class Scanner : IDisposable {
                 try{
                     int size=checked((int)GlobalSize(h).ToUInt64());
                     var dib=new byte[size];Marshal.Copy(p,dib,0,size);
+                    var image=DibToPng(dib,quick?Dpi:0);
+                    if(foilDuplex&&first==null){first=image;}
+                    else{
+                    byte[] alternate=null;
+                    if(foilDuplex){
+                        var chosen=FoilPair.Artwork(first,image);
+                        alternate=ReferenceEquals(chosen,first)?image:first;
+                        image=chosen;first=null;
+                    }
                     var file=Path.Combine(target,ScanBatch.FileName(batch,++n));
-                    File.WriteAllBytes(file+".partial",DibToPng(dib,quick?Dpi:0));File.Move(file+".partial",file);
+                    File.WriteAllBytes(file+".partial",image);
+                    if(alternate!=null){
+                        File.WriteAllBytes(file+".other.partial",alternate);
+                        File.Move(file+".other.partial",file+".other");
+                    }
+                    File.Move(file+".partial",file);
+                    }
                 }finally{GlobalUnlock(h);}
             }finally{GlobalFree(h);}
             Clear(value);Check(Control(Pending,EndTransfer,value),"Could not finish transfer");pending=Marshal.ReadInt16(value)!=0;
+            if(!pending&&first!=null)throw new IOException("Only one side arrived. Rescan the last foil.");
             if(pageLimit>0&&n>=pageLimit)return;
         }
     }
@@ -208,5 +238,4 @@ internal sealed class Scanner : IDisposable {
         foreach(var p in new[]{app,source,parent,ui,evt,msg,value})Marshal.FreeHGlobal(p);
     }
 }
-
 

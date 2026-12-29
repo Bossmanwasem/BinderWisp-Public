@@ -34,7 +34,7 @@ internal partial class MainApp {
                 int limit=-1,li=Array.IndexOf(args,"--limit");
                 if(li>=0&&(li+1>=args.Length||!int.TryParse(args[li+1],out limit)||limit<1||limit>750))throw new ArgumentException("Invalid section limit.");
                 using(var f=new System.Windows.Forms.Form{ShowInTaskbar=false,Text="Binder Wisp"}){
-                    using(var s=new Scanner(f.Handle))s.Run(Path.Combine(root,"Scanned Cards"),args.Contains("--manual"),args.Contains("--probe"),batch,limit,dpi);
+                    using(var s=new Scanner(f.Handle))s.Run(Path.Combine(root,"Scanned Cards"),args.Contains("--manual"),args.Contains("--probe"),batch,limit,dpi,args.Contains("--foil-duplex"));
                 }
                 return 0;
             }
@@ -105,6 +105,7 @@ internal partial class MainApp {
     WrapPanel tiles;
     ComboBox types,rarity,sort;
     Box search;
+    string activeImport="";
     bool busy,scanning,resetting;
     DispatcherTimer watch=new DispatcherTimer{Interval=TimeSpan.FromSeconds(3)};
     Dictionary<string,string> known=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
@@ -133,12 +134,19 @@ internal partial class MainApp {
             else Filter(true);
         };
         win.Closed+=delegate{searchDelay.Stop();};
-        Button("Clear").Click+=delegate{search.Clear();search.Focus();};
+        Button("SearchList").Click+=delegate{EditSearchList();};
+        DataObject.AddPastingHandler(search,(sender,e)=>{
+            if(!SupportsListSearch()||!e.DataObject.GetDataPresent(DataFormats.UnicodeText))return;
+            var text=e.DataObject.GetData(DataFormats.UnicodeText) as string;
+            if(text!=null&&text.TrimEnd().IndexOfAny(new[]{'\r','\n'})>=0){e.CancelCommand();ApplyList(text);}
+        });
+        Button("Clear").Click+=delegate{ApplyList("");search.Focus();};
         Button("Reset").Click+=delegate{Reset();};
         Button("Prev").Click+=delegate{page--;Draw();};
         Button("Next").Click+=delegate{page++;Draw();};
         Button("Bin").Click+=delegate{Navigate("Removed","");};
         Button("Compare").Click+=delegate{deferredPairs.Clear();ReviewCopies();};
+        Button("RetryReview").Click+=delegate{RetryReviewBatch();};
         Button("Verify").Click+=delegate{VerifyCollection(true);};
         SetListChanged+=delegate{Refresh();};
         Button("Import").Click+=delegate{
@@ -158,6 +166,7 @@ internal partial class MainApp {
                 Status("Exported "+matches.Count+" entries.");
             });
         };
+        Button("Webcam").Click+=delegate{Scan(true);};
         Button("Scan").Click+=delegate{Scan();};
         win.PreviewDragOver+=(o,e)=>{e.Effects=e.Data.GetDataPresent(DataFormats.FileDrop)?DragDropEffects.Copy:DragDropEffects.None;e.Handled=true;};
         win.PreviewDrop+=(o,e)=>{var paths=e.Data.GetData(DataFormats.FileDrop) as string[];if(paths!=null)QueueImports(paths);e.Handled=true;};
@@ -178,6 +187,7 @@ internal partial class MainApp {
         Button("AddByHand").Click+=delegate{Try(AddByHand);};
         Button("StorageSetup").Click+=delegate{Try(StorageSetup);};
         InitStorage();
+        Button("RecognitionSetup").Click+=delegate{Try(()=>LocalRecognition.Configure(win));};
         InitMusic();
         if(cat.Root==root) win.Loaded+=delegate{ReleaseUpdates.Check(win);};
         InitBinder();
@@ -203,7 +213,7 @@ internal partial class MainApp {
     void Status(string msg){Label("Status").Text=msg;Label("Status").ToolTip=msg;}
     static string Stamp(string path){var f=new FileInfo(path);return f.Length+"-"+f.LastWriteTimeUtc.Ticks;}
     void CheckInbox(){
-        if(!cat.Auto||busy||scanning||!win.IsEnabled)return;
+        if(!cat.Auto||busy||scanning||(!win.IsEnabled&&!verifying))return;
         try{
             var paths=Directory.GetFiles(cat.Inbox).Where(Catalog.Supported).Where(p=>!known.ContainsKey(p)||known[p]!=Stamp(p))
                 .Where(p=>DateTime.UtcNow-File.GetLastWriteTimeUtc(p)>TimeSpan.FromSeconds(2)).OrderBy(p=>p).ToList();
@@ -214,39 +224,41 @@ internal partial class MainApp {
     }
     async void QueueImports(IEnumerable<string> paths,bool automatic=false){await ImportQueued(paths,automatic);}
     async Task ImportQueued(IEnumerable<string> paths,bool automatic=false){
-        foreach(var p in paths.Where(Catalog.Supported))if(!jobs.Contains(p))jobs.Enqueue(p);
+        foreach(var p in paths.Where(Catalog.Supported))if(!string.Equals(p,activeImport,StringComparison.OrdinalIgnoreCase)&&!jobs.Contains(p))jobs.Enqueue(p);
         if(busy)return;
         if(jobs.Count==0){Status("Choose a PDF, JPEG, PNG, BMP or TIFF.");return;}
         busy=true;int count=0,skipped=0,merged=0;var failures=new List<string>();
         while(jobs.Count>0){
-            var path=jobs.Dequeue();
+            var path=jobs.Dequeue();activeImport=path;
             try{
                 known[path]=Stamp(path);
                 var added=await Task.Run(()=>cat.Import(path,msg=>win.Dispatcher.BeginInvoke(new Action(()=>Status(msg)))));
-                if(added.Count==0){skipped++;continue;}
+                if(added.Count==0){skipped++;capturedLocations.Remove(path);continue;}
                 foreach(var entry in added){
                     entry.Name=oracleTags.CorrectTitle(entry.Name);
 
                 }
-                merged+=cat.Commit(added.Select(cat.ReviewScan).ToList(),string.Equals(Path.GetDirectoryName(path),cat.Inbox,StringComparison.OrdinalIgnoreCase)?known[path]:null);count+=added.Count;
+                merged+=cat.Commit(added.Select(cat.ReviewScan).ToList(),string.Equals(Path.GetDirectoryName(path),cat.Inbox,StringComparison.OrdinalIgnoreCase)?known[path]:null);count+=added.Count;capturedLocations.Remove(path);
                 Refresh();
             }catch(Exception e){failures.Add(Path.GetFileName(path)+"  "+e.Message);}
         }
-        busy=false;
+        activeImport="";busy=false;
         if(count>0)RecordPrices();
         if(failures.Count>0){Status("Import failed. "+string.Join("\n",failures));if(!automatic)MessageBox.Show(win,string.Join("\n",failures),"Check these scans");}
         else if(count>0||!automatic)Status((count>0?"Added "+count+" "+(count==1?"card":"cards")+".  ":"")+
             (merged>0?merged+(merged==1?" copy":" copies")+" added to existing quantities.  ":"")+(skipped>0?skipped+" already imported.":""));
         if(count>0)ScheduleComparison();
     }
-    async void Scan(){
-        if(scanning||busy){Status("Finish the current import before starting a scan.");return;}
-        bool manual=(Keyboard.Modifiers & ModifierKeys.Shift)!=0;
+    async void Scan(bool webcam=false){
+        if(scanning)return;
+        if(busy&&(!capturedLocations.ContainsKey(activeImport)||jobs.Any(p=>!capturedLocations.ContainsKey(p)))){Status("Finish the current file import before starting a scan.");return;}
+        bool manual=!webcam&&(Keyboard.Modifiers & ModifierKeys.Shift)!=0;
         scanning=true;Button("Scan").IsEnabled=false;
         try{
-            var choice=ChooseBatch(manual);
+            var choice=ChooseBatch(manual,null,webcam);
             if(choice==null)return;
-            await ScanSections(choice.Item1,choice.Item2,choice.Item3,manual,choice.Item4,choice.Item5);
+            if(webcam){WebcamBatch(choice);return;}
+            await ScanSections(choice.Item1,choice.Item2,choice.Item3,manual,choice.Item4,choice.Item5,choice.Item6);
         }catch(Exception e){Status(e.Message);}
         finally{scanning=false;Button("Scan").IsEnabled=true;ScheduleComparison();}
     }
@@ -277,7 +289,7 @@ internal partial class MainApp {
         if(Trading)search.Focus();
         if(set!=""&&cat.Book!=null&&cat.Book.Local(set)==null)ScheduleComparison();
     }
-    void Reset(){resetting=true;search.Clear();types.SelectedIndex=rarity.SelectedIndex=0;resetting=false;Filter();}
+    void Reset(){listNames.Clear();listText="";resetting=true;search.Clear();types.SelectedIndex=rarity.SelectedIndex=0;resetting=false;Filter();}
     string FullSet(string code){
         var title=sets.NameOf(code);
         if(!string.IsNullOrEmpty(title))return title;
@@ -297,12 +309,14 @@ internal partial class MainApp {
         var button=new Btn{Content=row,Style=StyleOf("Flat"),Margin=new Thickness(0,0,0,3),Background=Ink(active?"#31463E":"#0017181F")};
         if(code!="")button.ToolTip=FullSet(code)+"  ·  "+code;
         button.Click+=delegate{Navigate(name,code);};
-        Find<StackPanel>(code!=""?"Sets":name==Binder||name=="Decks"||name=="Music"?"Nav":"CollectionNav").Children.Add(button);
+        Find<StackPanel>(code!=""?"Sets":name==Binder||name=="Decks"||name=="YouTube"?"Nav":"CollectionNav").Children.Add(button);
     }
     void Refresh(){
+        ShowDeckRatings();
         Find<StackPanel>("ArchPanel").Visibility=Visible(section=="Decks");
-        if(section=="Decks")RefreshDeckShelf();
+        if(DeckLibrary)RefreshDeckShelf();else Find<StackPanel>("ArchPanel").Visibility=Visibility.Collapsed;
         Button("Compare").Visibility=Visible(cat.Comparisons().Any());
+        Button("RetryReview").Visibility=Visible(friendRows==null&&section=="Needs review"&&cat.Live.Any(c=>c.NeedsAttention));
         Button("Verify").Visibility=Visible(cat.Live.Any(c=>!c.Verified));
         Find<StackPanel>("CollectionNav").Children.Clear();Find<StackPanel>("Nav").Children.Clear();Find<StackPanel>("Sets").Children.Clear();
         Nav("All cards","\uE80A",cat.Live.Sum(c=>c.Quantity));
@@ -310,16 +324,21 @@ internal partial class MainApp {
         RefreshBinder();
         Nav("Storage","\uE7B8",cat.Live.Where(c=>!string.IsNullOrEmpty(c.Location)&&!Storage.IsDeck(c.Location)).Sum(c=>c.Quantity));
         Nav("Decks","\uE8F1",DeckCount());
-        Nav("Music","\uE189",-1);
-        ShowMusicPage(section=="Music");
+        Nav("YouTube","\uE189",-1);
+        ShowMusicPage(section=="YouTube");
+        Nav("Collection insights","\uE9D9",-1);
+        ShowInsights();
         Nav("Verified","\uE73E",cat.Live.Where(c=>c.Verified).Sum(c=>c.Quantity));
         Nav("Needs review","\uE7BA",cat.Live.Where(c=>c.NeedsAttention).Sum(c=>c.Quantity));
         foreach(var g in cat.Live.Where(c=>c.Set!="").GroupBy(c=>c.Set,StringComparer.OrdinalIgnoreCase).OrderByDescending(g=>g.Sum(c=>c.Quantity)).ThenBy(g=>FullSet(g.Key)))Nav("Set","\uE8F1",g.Sum(c=>c.Quantity),g.Key);
         Label("AutoText").Text=cat.Auto?"Auto-import on":"Auto-import off";
         Find<System.Windows.Shapes.Ellipse>("Lamp").Fill=Ink(cat.Auto?"#72DCB8":"#A5A4B1");
         Label("Heading").Text=(friendRows==null?"":friendName+"  /  ")+(set==""?section:FullSet(set));
-        foreach(var action in new[]{"SelectCards","Import","Scan","Export","AddByHand"})Button(action).Visibility=Visible(friendRows==null&&section!="Music");
-        Find<CheckBox>("TradeLands").Visibility=Visible(friendRows==null);win.AllowDrop=friendRows==null&&section!="Music";
+        if(section=="Decks")Label("Heading").Text=DeckLibrary?"My decks":locationTab.Substring(5);
+        Find<WrapPanel>("Tools").Visibility=Visible(!DeckLibrary);
+        foreach(var action in new[]{"SelectCards","Import","Scan","Export","AddByHand"})Button(action).Visibility=Visible(friendRows==null&&section!="YouTube");
+        if(DeckLibrary)Button("SelectCards").Visibility=Visibility.Collapsed;
+        Find<CheckBox>("TradeLands").Visibility=Visible(friendRows==null);win.AllowDrop=friendRows==null&&section!="YouTube";
         win.Title="Binder Wisp  ·  "+Label("Heading").Text;
         Button("Bin").Background=Ink(section=="Removed"?"#31463E":"#0017181F");
         UpdateCompletion();
@@ -329,9 +348,12 @@ internal partial class MainApp {
         if(resetting)return;
         searchDelay.Stop();
         var query=search.Text;
+        bool listActive=SupportsListSearch()&&listNames.Count>0;
+        Button("SearchList").Visibility=Visible(SupportsListSearch());
+        Button("SearchList").Content=listActive?"Edit list ("+listNames.Count+")":"Search list";
         Label("Hint").Visibility=Visible(query.Length==0);
-        Button("Clear").Visibility=Visible(query.Length>0);
-        Button("Reset").Visibility=Visible(query.Length>0||types.SelectedIndex>0||rarity.SelectedIndex>0);
+        Button("Clear").Visibility=Visible(query.Length>0||listActive);
+        Button("Reset").Visibility=Visible(listActive||query.Length>0||types.SelectedIndex>0||rarity.SelectedIndex>0);
         var list=(friendRows==null?cat.Cards.AsEnumerable():friendRows.Keys.AsEnumerable()).Where(c=>c.Removed==(section=="Removed")&&(section!="Favorites"||c.Star)&&(section!="Verified"||c.Verified)&&(section!="Needs review"||c.NeedsAttention)&&(set==""||set==c.Set));
         if(Trading&&friendRows==null)list=list.Where(tradeCopies.ContainsKey);
         list=FilterLocations(list);
@@ -346,6 +368,7 @@ internal partial class MainApp {
             }finally{resetting=false;}
         }
         if(!searchOnly)UpdateSetTabs(list,type);
+        if(listActive)list=list.Where(InSearchList);
         list=SearchResults(list,query);
         if(types.SelectedIndex>0)list=list.Where(c=>friendRows!=null&&(friendRows[c].types??new string[0]).Contains(type)||HasType(c,type));
         if(rarity.SelectedIndex>0)list=list.Where(c=>(c.Rarity==""?"Unknown":c.Rarity)==(string)rarity.SelectedItem);
@@ -372,16 +395,19 @@ internal partial class MainApp {
         page=0;Draw();
     }
     void SizeTiles(){
+        if(OpenPhysicalDeck&&deckStacks)return;
         var width=Find<ScrollViewer>("Scroll").ActualWidth-19;
         if(width<50)return;
-        int cols=Math.Max(1,(int)Math.Round(width/225));
+        int cols=Math.Max(1,(int)Math.Round(width/(DeckLibrary?330.0:section=="Decks"?180.0:225.0)));
         double size=Math.Floor(width/cols);
         foreach(FrameworkElement t in tiles.Children){
             t.Width=size-14;
-            var frame=(Border)t.Tag;frame.Height=Math.Round((size-34)*1.39);
+            if(DeckLibrary)continue;
+            var frame=t.Tag as Border;if(frame==null)continue;frame.Height=Math.Round((size-34)*1.39);
         }
     }
     void Draw(){
+        activeDeckCommander=OpenPhysicalDeck?cat.AssignedCommander(locationTab,cat.Live):null;
         selectionMarks.Clear();
         tiles.Children.Clear();Find<ScrollViewer>("Scroll").ScrollToTop();
         int pages=Math.Max(1,(matches.Count+limit-1)/limit);
@@ -407,6 +433,11 @@ internal partial class MainApp {
             Label("EmptyTitle").Text=locationTab==""?"No unassigned cards":section=="Decks"?"No deck cards here":"No stored cards here";
             Label("EmptyBody").Text=search.Text!=""||types.SelectedIndex>0||rarity.SelectedIndex>0?"Try clearing your filters.":locationTab==""?"Cards without a location appear here.":"Choose a destination when scanning, or use Select cards in All cards.";
         }
+        var deckInspect=Find<StackPanel>("DeckInspect");
+        deckInspect.Visibility=Visible(OpenPhysicalDeck&&deckStacks&&matches.Count>0);
+        if(OpenPhysicalDeck&&deckStacks){DrawDeckStacks();return;}
+        deckInspect.Children.Clear();
+        if(DeckLibrary){DrawDeckLibrary();return;}
         foreach(var card in matches.Skip(page*limit).Take(limit))tiles.Children.Add(Tile(card));
         SizeTiles();
     }
@@ -427,6 +458,18 @@ internal partial class MainApp {
             frame.Child=img;
         }catch{if(c.Verified){var img=new FinishImage(c){Stretch=Stretch.Uniform};frame.Child=img;ShowPrint(img,c.Reference);}else frame.Child=Txt("Scan unavailable");}
         var preview=new Grid();preview.Children.Add(frame);
+        if(section=="Decks"){
+            layout.Children.Add(preview);
+            var compact=GalleryButton(layout);compact.Padding=new Thickness(2);compact.Tag=frame;
+            compact.ToolTip=c.Display+"   "+c.Printing+"   ("+c.Quantity+")";
+            System.Windows.Automation.AutomationProperties.SetName(compact,c.Display);
+            BindSelection(compact,preview,c);
+            bool designated=c==activeDeckCommander;
+            var command=new MenuItem{Header=designated?"Clear commander":"Set as commander"};
+            compact.ContextMenu=new ContextMenu();compact.ContextMenu.Items.Add(command);
+            command.Click+=delegate{Try(()=>{cat.SetDeckCommander(locationTab,designated?null:c);Refresh();});};
+            return compact;
+        }
         var flags=FormatTags(c,false);
         if(flags.Children.Count>0){
             flags.VerticalAlignment=VerticalAlignment.Center;flags.HorizontalAlignment=HorizontalAlignment.Left;
@@ -484,6 +527,3 @@ internal partial class MainApp {
         return btn;
     }
 }
-
-
-

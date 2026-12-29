@@ -14,10 +14,11 @@ internal partial class MainApp {
         internal readonly ComboBox sectionNumber=new ComboBox{Name="StorageSection"};
         internal readonly Box deck=new Box{Name="DeckName",MaxLength=80};
         internal LocationPicker(MainApp app,string initial,bool scanBatch=false){
-            Func<string,bool> available=scanBatch?Storage.AvailableDestinations(app.cat.Live):(Func<string,bool>)(value=>true);
+            Func<string,bool> available=scanBatch?Storage.AvailableDestinations(app.PhysicalInventory()):(Func<string,bool>)(value=>true);
             if(scanBatch&&Storage.LegacyBox(initial)||!available(initial))initial=null;
             var options=Storage.Options(app.cat.KnownLocations().Concat(new[]{initial}).Where(s=>!string.IsNullOrWhiteSpace(s))).Where(v=>!Storage.LegacyBox(v)||(!scanBatch&&v==initial)).Where(available).ToList();
-            var suggested=Storage.NextDrawer(app.cat.KnownLocations());
+            var used=new System.Collections.Generic.HashSet<string>(app.cat.KnownLocations());
+            var suggested=(from l in Enumerable.Range(65,26) from n in Enumerable.Range(1,Storage.DrawerBoxes) let address=Storage.DrawerBox((char)l,n) where !used.Contains(address) select address).FirstOrDefault()??"A Box 1";
             if(initial==null)choices.Items.Add("Choose a destination…");
             int unassigned=choices.Items.Add("Unassigned");
             int create=choices.Items.Add("Start new storage");
@@ -29,9 +30,9 @@ internal partial class MainApp {
             var row=new Grid{Margin=new Thickness(0,9,0,0)};
             letter.ItemsSource=Enumerable.Range('A',26).Select(n=>((char)n).ToString()).ToArray();
             letter.SelectedItem=suggested.Substring(0,1);
-            drawer.ItemsSource=Enumerable.Range(1,Storage.BoxesPerLetter).ToArray();drawer.SelectedItem=int.Parse(suggested.Substring(1));
+            drawer.ItemsSource=Enumerable.Range(1,Storage.DrawerBoxes).ToArray();drawer.SelectedItem=int.Parse(suggested.Substring(6));
             sectionNumber.Items.Add("No section");foreach(int number in Enumerable.Range(1,5))sectionNumber.Items.Add(number);sectionNumber.SelectedIndex=0;
-            var columns=new[]{app.Field("Letter",letter),app.Field("Drawer",drawer),app.Field("Section",sectionNumber)};
+            var columns=new[]{app.Field("Drawer",letter),app.Field("Box",drawer)};
             for(int i=0;i<columns.Length;i++){
                 row.ColumnDefinitions.Add(new ColumnDefinition());
                 columns[i].Margin=new Thickness(i==0?0:5,0,i==2?0:5,0);
@@ -54,7 +55,7 @@ internal partial class MainApp {
                 preview.Visibility=Visible(selected==newDeck||selected==create);
                 Value=null;
                 if(selected==unassigned)Value="";
-                else if(selected==create)Value=letter.SelectedItem.ToString()+drawer.SelectedItem+(sectionNumber.SelectedIndex==0?"":"("+sectionNumber.SelectedItem+")");
+                else if(selected==create)Value=Storage.DrawerBox(letter.SelectedItem.ToString()[0],(int)drawer.SelectedItem);
                 else if(selected==customPath){
                     var parts=pieces.Select(p=>p.Text.Trim()).ToList();while(parts.Count>0&&parts.Last()=="")parts.RemoveAt(parts.Count-1);
                     if(parts.Count>0&&!parts.Any(p=>p.Contains("/")))try{Value=Catalog.CleanPath(string.Join(" / ",parts));}catch(ArgumentException){}

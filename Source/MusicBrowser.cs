@@ -9,9 +9,28 @@ using Forms=System.Windows.Forms;
 
 internal partial class MainApp {
     MusicBrowser musicBrowser;
+    bool videoDocked;
+    GridLength libraryShare=new GridLength(3,GridUnitType.Star),videoShare=new GridLength(1,GridUnitType.Star);
     void ShowMusicPage(bool show){
         Find<DockPanel>("LibraryPage").Visibility=Visible(!show);
-        Find<DockPanel>("MusicPage").Visibility=Visible(show);
+        var page=Find<DockPanel>("MusicPage");
+        page.Visibility=Visible(show||musicBrowser!=null);
+        var split=(Grid)page.Parent;
+        bool docked=!show&&musicBrowser!=null;
+        if(docked!=videoDocked){
+            var library=split.ColumnDefinitions[0];
+            var video=split.ColumnDefinitions[2];
+            if(!docked){libraryShare=library.Width;videoShare=video.Width;}
+            library.MinWidth=docked?440:0;
+            video.MinWidth=docked?160:0;
+            library.Width=docked?libraryShare:new GridLength(1,GridUnitType.Star);
+            video.Width=docked?videoShare:new GridLength(0);
+            Find<GridSplitter>("VideoDivider").Visibility=Visible(docked);
+            videoDocked=docked;
+        }
+        Grid.SetColumn(page,docked?2:0);
+        page.Margin=docked?new Thickness(6,12,8,12):new Thickness(234,12,12,12);
+        Button("VideoExpand").Visibility=Visible(!show);
         if(!show||musicBrowser!=null)return;
         var viewport=Find<Grid>("MusicViewport");
         var host=new WindowsFormsHost();
@@ -40,6 +59,15 @@ public sealed class MusicBrowser:IMusicEnvironmentReady,IMusicControllerReady,ID
     delegate int CreateController(IntPtr env,IntPtr parent,[MarshalAs(UnmanagedType.Interface)]IMusicControllerReady ready);
     delegate int GetCore(IntPtr ctl,out IntPtr core);
     delegate int NavigateUri(IntPtr core,[MarshalAs(UnmanagedType.LPWStr)]string url);
+    delegate int AddDocumentScript(IntPtr core,[MarshalAs(UnmanagedType.LPWStr)]string script,IntPtr callback);
+    // Keep YouTube's own player and controls in the small, reserved sidebar space.
+    const string CompactVideoScript=@"if(window===top && /^(www\.|m\.)?youtube\.com$/.test(location.hostname)){
+      document.addEventListener('DOMContentLoaded',()=>{
+        const style=document.createElement('style');
+        style.textContent='@media(max-aspect-ratio:1/1){body:has(ytd-watch-flexy:not([hidden]) video),body:has(ytd-shorts:not([hidden]) video){overflow:hidden!important} ytd-watch-flexy:not([hidden]) #movie_player:has(video),ytd-shorts:not([hidden]) ytd-reel-video-renderer[is-active] #movie_player{position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;z-index:2147483647!important;background:black} #movie_player video{width:100%!important;height:100%!important;left:0!important;top:0!important;object-fit:contain!important}}';
+        document.head.appendChild(style);
+      },{once:true});
+    }";
     delegate int Resize(IntPtr ctl,Bounds bounds);
     delegate int CloseController(IntPtr ctl);
     [StructLayout(LayoutKind.Sequential)]struct Bounds{public int Left,Top,Right,Bottom;}
@@ -61,7 +89,7 @@ public sealed class MusicBrowser:IMusicEnvironmentReady,IMusicControllerReady,ID
             Marshal.ThrowExceptionForHR(create(IntPtr.Zero,Path.Combine(folder,"Profile"),IntPtr.Zero,this));
         }catch(Exception ex){Report(ex);}
     }
-    void Report(Exception e){if(!disposed)failed("YouTube Music could not open in this page. "+e.Message);}
+    void Report(Exception e){if(!disposed)failed("YouTube could not open in this page. "+e.Message);}
     int IMusicEnvironmentReady.Invoke(int error,IntPtr env){
         try{if(!disposed){Marshal.ThrowExceptionForHR(error);Marshal.ThrowExceptionForHR(Slot<CreateController>(env,3)(env,panel.Handle,this));}}
         catch(Exception e){Report(e);}return 0;
@@ -69,7 +97,7 @@ public sealed class MusicBrowser:IMusicEnvironmentReady,IMusicControllerReady,ID
     int IMusicControllerReady.Invoke(int error,IntPtr ctl){
         try{if(!disposed){Marshal.ThrowExceptionForHR(error);Marshal.AddRef(ctl);controller=ctl;Fit();
             IntPtr core;Marshal.ThrowExceptionForHR(Slot<GetCore>(ctl,25)(ctl,out core));
-            try{Marshal.ThrowExceptionForHR(Slot<NavigateUri>(core,5)(core,"https://music.youtube.com/"));}finally{Marshal.Release(core);}
+            try{Marshal.ThrowExceptionForHR(Slot<AddDocumentScript>(core,27)(core,CompactVideoScript,IntPtr.Zero));Marshal.ThrowExceptionForHR(Slot<NavigateUri>(core,5)(core,"https://www.youtube.com/"));}finally{Marshal.Release(core);}
         }}catch(Exception e){Report(e);}return 0;
     }
     public void Dispose(){disposed=true;if(controller!=IntPtr.Zero){Slot<CloseController>(controller,24)(controller);Marshal.Release(controller);controller=IntPtr.Zero;}}

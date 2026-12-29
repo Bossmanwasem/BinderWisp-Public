@@ -15,6 +15,17 @@ public partial class Catalog {
         }
     }
 
+    internal void RemoveEntries(IEnumerable<Card> requested){
+        var selected=new HashSet<Card>(requested);
+        if(selected.Count==0||!selected.IsSubsetOf(Live))
+            throw new InvalidOperationException("The selection changed. Select the cards again.");
+        var next=Cards.Select(c=>{
+            if(!selected.Contains(c))return c;
+            var copy=c.Copy();copy.Removed=true;return copy;
+        }).ToList();
+        Store(next,false);
+    }
+
     internal int DeleteRemoved(IEnumerable<Card> requested){
         var deleting=new HashSet<Card>(requested);
         if(deleting.Count==0||!deleting.IsSubsetOf(Cards.Where(c=>c.Removed)))
@@ -50,7 +61,10 @@ public partial class Catalog {
             try{
                 if(!File.Exists(source)||((File.GetAttributes(Inbox)|File.GetAttributes(source))&FileAttributes.ReparsePoint)!=0)continue;
                 using(var input=new FileStream(source,FileMode.Open,FileAccess.Read,FileShare.Read|FileShare.Delete)){
-                    if(ScanSharing.Matches(input,null,scan.File.Substring(0,64)))File.Delete(source);
+                    if(ScanSharing.Matches(input,null,scan.File.Substring(0,64))){
+                        if(File.Exists(source+".other")&&(File.GetAttributes(source+".other")&FileAttributes.ReparsePoint)==0)File.Delete(source+".other");
+                        File.Delete(source);
+                    }
                 }
             }catch(IOException){skipped++;}catch(UnauthorizedAccessException){skipped++;}
         }
@@ -60,9 +74,12 @@ public partial class Catalog {
 
 internal partial class MainApp {
     bool DeleteRemoved(Window owner,IEnumerable<Card> requested,Action<Window> inspect=null){
-        if(section!="Removed")return false;
+        return ConfirmRemoval(owner,requested,true,inspect);
+    }
+    bool ConfirmRemoval(Window owner,IEnumerable<Card> requested,bool permanent,Action<Window> inspect=null){
+        if(friendRows!=null||(section=="Removed")!=permanent||Trading)return false;
         var cards=requested.Distinct().OrderBy(c=>c.Display).ThenBy(c=>c.Printing).ToList();
-        if(cards.Count==0||cards.Any(c=>!c.Removed))return false;
+        if(cards.Count==0||cards.Any(c=>c.Removed!=permanent))return false;
         int copies=cards.Sum(c=>c.Quantity);
         string total=copies+(copies==1?" copy":" copies")+" in "+cards.Count+(cards.Count==1?" entry":" entries");
         int hidden=cards.Except(matches).Count();
@@ -70,10 +87,10 @@ internal partial class MainApp {
         dialog.Owner=owner;dialog.MinWidth=490;dialog.MinHeight=340;dialog.ShowInTaskbar=false;
         var panel=new DockPanel{Margin=new Thickness(24,20,24,20)};
         dialog.Content=panel;
-        var title=Txt("Permanently delete "+total+"?",21,"#FFB1BB",true);
+        var title=Txt((permanent?"Permanently delete ":"Move to Removed: ")+total+"?",21,"#FFB1BB",true);
         title.TextWrapping=TextWrapping.Wrap;
         Dock(panel,title,System.Windows.Controls.Dock.Top);
-        var warning=Txt("This cannot be undone. Binder Wisp will delete every copy listed below and any catalog images no other entry uses. Matching single-image originals in Scanned Cards will also be deleted when no other entry uses them.",14);
+        var warning=Txt(permanent?"This cannot be undone. Binder Wisp will delete every copy listed below and any catalog images no other entry uses. Matching single-image originals in Scanned Cards will also be deleted when no other entry uses them.":"Every copy listed below will move to Removed. You can restore these entries there.",14);
         warning.TextWrapping=TextWrapping.Wrap;warning.Margin=new Thickness(0,10,0,12);
         Dock(panel,warning,System.Windows.Controls.Dock.Top);
         if(hidden>0){
@@ -82,7 +99,7 @@ internal partial class MainApp {
         }
         var footer=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,16,0,0)};
         var cancel=new Btn{Name="CancelDelete",Content="Cancel",IsCancel=true,IsDefault=true,Margin=new Thickness(0,0,10,0)};
-        var confirm=new Btn{Name="ConfirmDelete",Content="Delete permanently",Background=Ink("#872F42"),Foreground=Ink("#FFFFFF"),BorderBrush=Ink("#B74D61")};
+        var confirm=new Btn{Name="ConfirmDelete",Content=permanent?"Delete permanently":"Move to Removed",Background=Ink("#872F42"),Foreground=Ink("#FFFFFF"),BorderBrush=Ink("#B74D61")};
         footer.Children.Add(cancel);footer.Children.Add(confirm);
         Dock(panel,footer,System.Windows.Controls.Dock.Bottom);
         panel.Children.Add(new TextBox{IsReadOnly=true,TextWrapping=TextWrapping.Wrap,VerticalContentAlignment=VerticalAlignment.Top,
@@ -93,13 +110,13 @@ internal partial class MainApp {
         if(inspect!=null)inspect(dialog);
         if(dialog.ShowDialog()!=true)return false;
 
-        int skipped;
-        try{skipped=cat.DeleteRemoved(cards);}
+        int skipped=0;
+        try{if(permanent)skipped=cat.DeleteRemoved(cards);else cat.RemoveEntries(cards);}
         catch(Exception e){MessageBox.Show(owner,e.Message,"Could not delete cards",MessageBoxButton.OK,MessageBoxImage.Warning);return false;}
         int previous=page;
         selectedCards.Clear();selecting=false;cache.Clear();
         Refresh();page=previous;Draw();
-        Status("Permanently deleted "+total+".");
+        Status(permanent?"Permanently deleted "+total+".":"Moved "+total+" to Removed.");
         if(skipped>0)MessageBox.Show(owner,"The cards were deleted, but Binder Wisp could not remove "+skipped+
             (skipped==1?" unused catalog image.":" unused catalog images."),"Image cleanup",MessageBoxButton.OK,MessageBoxImage.Warning);
         return true;

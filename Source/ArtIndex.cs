@@ -11,7 +11,7 @@ using System.Web.Script.Serialization;
 
 internal sealed class ArtIndex {
     internal sealed class Entry {public ScryfallCard Print; public byte[] Image; public string Source,Year;}
-    internal sealed class Hit {internal ScryfallCard Print;internal double Distance,Edition;internal bool Number,Set,Language,Year;internal int Rules;}
+    internal sealed class Hit {internal ScryfallCard Print;internal double Distance,Edition;internal bool Number,Set,Language,Year,LocalAI;internal int Rules;}
     readonly Dictionary<string,Entry> entries=new Dictionary<string,Entry>();
     readonly object gate=new object();
     readonly string path;
@@ -110,12 +110,17 @@ internal sealed class ArtIndex {
         try{
             foreach(var p in rows.Where(p=>p.English)){
                 token.ThrowIfCancellationRequested();
-                lock(gate){if(entries.ContainsKey(p.id+"/scryfall"))continue;}
+                lock(gate){if(entries.ContainsKey(p.id+"/scryfall") && (!LocalRecognition.Ready || File.Exists(Path.Combine(Path.GetDirectoryName(path),"RecognitionRefs",p.id+".jpg")) || File.Exists(Path.Combine(Path.GetDirectoryName(path),"CardFaces",p.id+"-0.jpg"))))continue;}
                 Guid id;if(!Guid.TryParse(p.id,out id))continue;string key=id.ToString("D");
                 string url="https://cards.scryfall.io/small/front/"+key[0]+"/"+key[1]+"/"+key+".jpg";
                 var req=(HttpWebRequest)WebRequest.Create(url);req.UserAgent="Cardfolio (MTG artwork index)";req.Accept="image/*";req.Timeout=req.ReadWriteTimeout=15000;
                 try{
                     using(var response=req.GetResponse())using(var input=response.GetResponseStream())using(var b=new Bitmap(input)){
+                        if(LocalRecognition.Ready){
+                            var folder=Path.Combine(Path.GetDirectoryName(path),"RecognitionRefs");
+                            Directory.CreateDirectory(folder);
+                            b.Save(Path.Combine(folder,key+".jpg"),System.Drawing.Imaging.ImageFormat.Jpeg);
+                        }
                         var entry=new Entry{Print=p,Source="scryfall",Image=Signature(b,0)};
                         lock(gate){entries[p.id+"/scryfall"]=entry;if(++added%50==0)Save();}
                     }
@@ -132,6 +137,7 @@ internal sealed class ArtIndex {
         string year=CopyrightYear(c.Text);
         string number=ManaPool.Key("N",c.Number);
         List<Hit> hits;
+        var priority=ScanBatch.Priority(c.Source);
         lock(gate)hits=entries.Values.Where(e=>e.Print.English&&ScanBatch.Allows(e.Print,land)&&(allowed==null||allowed.Contains(e.Print.id))).Select(e=>new Hit{Print=e.Print,Distance=ArtDistance(image,e.Image),Year=year!=null&&year==e.Year,Edition=Distance(image,e.Image,ArtLength,image.Length)})
             .Where(h=>h.Distance<10).GroupBy(h=>h.Print.id).Select(g=>g.OrderBy(h=>h.Distance).First()).OrderBy(h=>h.Distance).ToList();
         if(hits.Count==0)return hits;
@@ -144,11 +150,12 @@ internal sealed class ArtIndex {
             h.Rules=evidence.Score(h.Print);
         }
         return hits.OrderByDescending(h=>h.Number&&h.Set).ThenByDescending(h=>h.Set).ThenByDescending(h=>h.Number)
-            .ThenByDescending(h=>h.Language).ThenByDescending(h=>h.Year).ThenByDescending(h=>h.Rules).ThenBy(h=>h.Edition).ThenBy(h=>h.Distance).ToList();
+            .ThenByDescending(h=>h.Language).ThenByDescending(h=>h.Year).ThenByDescending(h=>h.Rules).ThenByDescending(h=>priority(h.Print)).ThenBy(h=>h.Edition).ThenBy(h=>h.Distance).ToList();
     }
+    internal List<ScryfallCard> KnownPrints(){lock(gate)return entries.Values.Select(e=>e.Print).GroupBy(p=>p.id).Select(g=>g.First()).ToList();}
     internal static string Explain(List<Hit> hits,Card c){
         int numbers=hits.Count(h=>h.Number),sets=hits.Count(h=>h.Number&&h.Set);
-        return "Artwork suggests "+hits.Count+" indexed printing"+(hits.Count==1?". ":"s. ")+
+        return (hits.Any(h=>h.LocalAI)?"Local recognition supplied ranked suggestions. ":"")+"Artwork suggests "+hits.Count+" indexed printing"+(hits.Count==1?". ":"s. ")+
             (string.IsNullOrWhiteSpace(c.Number)?"Collector number unreadable. Compare the set symbol, border and copyright line.":
             "Collector number matches "+numbers+"; set and number match "+sets+".")+
             (hits.Any(h=>h.Language)?" Printed language also matches.":" Language unconfirmed.")+(hits.Any(h=>h.Year)?" Copyright year agrees with a verified scan.":"");

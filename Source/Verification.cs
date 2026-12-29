@@ -13,9 +13,9 @@ internal partial class MainApp {
     bool verifying,verifyAgain;
     readonly HashSet<string> deferredMatches=new HashSet<string>();
     readonly HashSet<string> failedSets=new HashSet<string>();
-    async void VerifyCollection(bool requested){
+    async void VerifyCollection(bool requested,bool retryScans=false){
         if(verifying){verifyAgain=true;return;}
-        if(cardViewOpen||comparing||busy||scanning||!win.IsVisible||!win.IsEnabled||cat.Book==null)return;
+        if(cardViewOpen||comparing||(!requested&&(busy||scanning))||!win.IsVisible||!win.IsEnabled||cat.Book==null)return;
         if(requested){deferredMatches.Clear();failedSets.Clear();}
         verifying=true;Button("Verify").IsEnabled=false;
         try{
@@ -28,6 +28,7 @@ internal partial class MainApp {
                 codes.Remove(set);
                 codes.Insert(0,set);
             }
+            if(requested&&(busy||scanning))codes.Clear();
             foreach(string code in codes){
                 Status("Checking "+FullSet(code)+" with Scryfall…");
                 try{
@@ -40,15 +41,15 @@ internal partial class MainApp {
                     Status("Could not retrieve "+code+". Your scans are saved. Use Review matches to retry.");
                     break;
                 }
-                if(cardViewOpen||!win.IsVisible||!win.IsEnabled||busy||scanning)return;
+                if(cardViewOpen||!win.IsVisible||!win.IsEnabled||(!requested&&(busy||scanning)))return;
                 cat.Consolidate();Refresh();RecordPrices();
                 Status("Verified "+cat.Live.Where(c=>c.Verified).Sum(c=>c.Quantity)+" copies with Scryfall.");
             }
-            if(cardViewOpen||!win.IsVisible||!win.IsEnabled||busy||scanning)return;
+            if(cardViewOpen||!win.IsVisible||!win.IsEnabled||(!requested&&(busy||scanning)))return;
             var prior=cat.Cards;
             cat.Consolidate();
             if(requested||prior!=cat.Cards)Refresh();
-            Func<List<Card>> pending=()=>cat.Live.Where(c=>!c.Verified&&!deferredMatches.Contains(c.Id)&&
+            Func<List<Card>> pending=()=>cat.Live.Where(c=>(retryScans?c.NeedsAttention:!c.Verified)&&!deferredMatches.Contains(c.Id)&&
                 (requested||c.MatchNeeded||sets.Find(c.Set)==null)).ToList();
             var queue=pending();
             if(queue.Count>0){
@@ -58,10 +59,16 @@ internal partial class MainApp {
                     queue=pending();
                     if(queue.Count==0){dialog.DialogResult=true;return;}
                     var card=queue[0];
+                    Func<Card> current=()=>cat.Live.FirstOrDefault(c=>c.Id==card.Id&&
+                        c.Name==card.Name&&c.Set==card.Set&&c.Number==card.Number&&c.NeedsAttention);
                     ShowPrinting(dialog,card,queue.Count,selected=>{
-                        cat.Replace(card,selected.Approve(card));
+                        var live=current();if(live==null){advance();return;}
+                        byte[] example=null;
+                        if(LocalRecognition.Ready)try{example=System.IO.File.ReadAllBytes(dialog.Resources["SelectedScanPath"] as string??cat.ImageOf(card));}catch(System.IO.IOException){}
+                        cat.Replace(live,selected.Approve(live));
+                        if(example!=null)Task.Run(()=>LocalRecognition.Run(cat.ScryfallFolder,example,card.Rotation,selected,new ScryfallCard[0]));
                         RecordPrices();Refresh();advance();
-                    });
+                    },retryScans,chosen=>{var live=current();if(live!=null){cat.Replace(live,chosen.Approve(live));RecordPrices();Refresh();}advance();});
                 };
                 advance();
                 if(dialog.ShowDialog()!=true){
@@ -76,6 +83,84 @@ internal partial class MainApp {
         }
         ReviewCopies();
     }
+    sealed class RetryResult {
+        internal List<ScryfallCard> Choices;
+        internal ScryfallCard Confident;
+    }
+
+    void RetryReviewBatch(){
+        if(verifying||comparing){Status("Finish the open review before starting another.");return;}
+        var targets=(selecting?selectedCards.AsEnumerable():matches.AsEnumerable()).Where(c=>c.NeedsAttention&&!c.Removed)
+            .Select(c=>c.Id).Distinct().ToArray();
+        if(targets.Length==0)return;
+        var dialog=Popup("Retry recognition",480,225);dialog.Owner=win;
+        var panel=new StackPanel{Margin=new Thickness(20)};dialog.Content=panel;
+        var progress=Txt("Preparing recognition",16,"#DED5F4",true);panel.Children.Add(progress);
+        var stop=new Btn{Content="Stop after current card",Margin=new Thickness(0,18,0,0)};panel.Children.Add(stop);
+        bool stopping=false,done=false;
+        stop.Click+=delegate{stopping=true;stop.IsEnabled=false;};
+        dialog.Closing+=(sender,args)=>{if(!done){args.Cancel=true;stopping=true;stop.IsEnabled=false;}};
+        int verified=0,processed=0,errors=0;
+        dialog.Loaded+=async delegate{
+            try{
+                foreach(var id in targets){
+                    if(stopping)break;
+                    var card=cat.Live.FirstOrDefault(c=>c.Id==id&&c.NeedsAttention);
+                    if(card==null)continue;
+                    progress.Text="Reading "+(processed+1)+" of "+targets.Length+"  ·  "+card.Display;
+                    try{
+                        var result=await Task.Run(()=>RecognizeAgain(card,card.Name,card.Set,card.Number));
+                        if(result.Confident!=null){
+                            var live=cat.Live.FirstOrDefault(c=>c.Id==id&&c.NeedsAttention&&c.Name==card.Name&&c.Set==card.Set&&c.Number==card.Number);
+                            if(live!=null){cat.Replace(live,result.Confident.Approve(live));verified++;}
+                        }
+                    }catch(Exception){errors++;}
+                    processed++;
+                }
+            }finally{done=true;dialog.Close();}
+        };
+        verifying=true;
+        try{dialog.ShowDialog();}finally{verifying=false;}
+        if(verified>0)RecordPrices();
+        Refresh();
+        Status(processed+" retried. "+verified+" verified. "+(processed-verified)+" still need review."+
+            (errors==0?"":" "+errors+" could not be processed."));
+    }
+
+    RetryResult RecognizeAgain(Card saved,string name,string setCode,string number,string imageOverride=null){
+        bool completeNameLookup=false;
+        var suggestions=new List<ScryfallCard>();
+        string path=imageOverride??(string.IsNullOrWhiteSpace(saved.File)?null:cat.ImageOf(saved));
+        string land=ScanBatch.Land(saved.Source??"");
+        if(System.IO.File.Exists(path)){
+            var bytes=System.IO.File.ReadAllBytes(path);
+            var fresh=Reader.Read(bytes,null,cat.Book,setCode,land,saved.Source);
+            if(fresh.Reference!=null)suggestions.Add(fresh.Reference);
+            if(string.IsNullOrWhiteSpace(name))name=fresh.Name;
+            if(string.IsNullOrWhiteSpace(setCode))setCode=fresh.Set;
+            if(string.IsNullOrWhiteSpace(number))number=fresh.Number;
+            fresh.Name=name;fresh.Set=setCode;fresh.Number=number;
+            suggestions.AddRange(cat.VisualMatches(bytes,fresh,setCode,land).Select(h=>h.Print));
+        }
+        name=(name??"").Trim();number=(number??"").Trim();
+        var key=ManaPool.Key(setCode??"",number);
+        var local=cat.Book.Local(setCode??"");
+        if(local!=null)suggestions.AddRange(local.Where(p=>(number!=""&&p.Key==key)||(name!=""&&SetInfo.Fold(p.name)==SetInfo.Fold(name))));
+        if((name!=""||number!="")&&(string.IsNullOrWhiteSpace(saved.Set)||!suggestions.Any(p=>p.English&&number!=""&&p.Key==key&&(name==""||SetInfo.Fold(p.name)==SetInfo.Fold(name))))){
+            try{suggestions.AddRange(PrintingBook.NamedPrintings(name,PrintingBook.SharedRead,number==""?null:number));completeNameLookup=name!="";}
+            catch(Exception){if(suggestions.Count==0)throw;}
+        }
+        var choices=suggestions.Where(p=>p.English&&ScanBatch.Allows(p,land)).GroupBy(p=>p.id).Select(g=>g.First())
+            .OrderByDescending(p=>number!=""&&p.Key==key)
+            .ThenByDescending(p=>name!=""&&SetInfo.Fold(p.name)==SetInfo.Fold(name))
+            .ThenByDescending(p=>number!=""&&p.Key==ManaPool.Key(p.set,number))
+            .ThenByDescending(p=>string.Equals(p.set,setCode,StringComparison.OrdinalIgnoreCase)).ThenByDescending(ScanBatch.Priority(saved.Source)).ToList();
+        var evidence=new Card{Name=name,Set=setCode,Number=number};
+        var exact=choices.Where(p=>number!=""&&p.Valid(setCode)&&p.Key==key&&p.Fits(evidence)).Take(2).ToList();
+        if(string.IsNullOrWhiteSpace(saved.Set)&&completeNameLookup)
+            exact=choices.Where(p=>number!=""&&p.Valid(p.set)&&p.Key==ManaPool.Key(p.set,number)&&p.Fits(evidence)).Take(2).ToList();
+        return new RetryResult{Choices=choices,Confident=!ScanBatch.IsWebcam(saved.Source)&&exact.Count==1?exact[0]:null};
+    }
     static string ReferenceText(ScryfallCard p){
         var head=p.set_name+"   ·   #"+p.collector_number+"\n"+p.type_line+"   ·   "+p.Rarity;
         if(!string.IsNullOrEmpty(p.mana_cost))head+="   "+p.mana_cost;
@@ -88,12 +173,54 @@ internal partial class MainApp {
         var key=ManaPool.Key(scan.Set,scan.Number);
         return rows.Where(p=>p.English&&(number==null||ManaPool.Key(p.set,number)==p.Key)&&
                 words.All(word=>SetInfo.Fold(p.name).Contains(word)))
-            .OrderBy(p=>p.Key==key?0:p.Fits(scan)?1:2).ToList();
+            .OrderBy(p=>p.Key==key?0:p.Fits(scan)?1:2).ThenByDescending(ScanBatch.Priority(scan.Source)).ToList();
     }
     internal static void SplitPrintingQuery(string query,out string title,out string number){
         var match=System.Text.RegularExpressions.Regex.Match(query.Trim(),@"(?:^|\s)(?:#([^\s]+)|((?:[A-Za-z]+-)?\d+[a-zA-Z★]*))$");
         title=match.Success?query.Trim().Substring(0,match.Index).Trim():query.Trim();
         number=match.Success?(match.Groups[1].Success?match.Groups[1].Value:match.Groups[2].Value):null;
+    }
+    static FrameworkElement ReviewScanViewport(System.Windows.Media.Imaging.BitmapSource source){
+        var viewport=new Canvas{Background=Brushes.Transparent,ClipToBounds=true,
+            ToolTip="Scroll to zoom · Drag to pan · Double-click to fit"};
+        var image=new Image{Source=source,Stretch=Stretch.Fill,IsHitTestVisible=false};
+        RenderOptions.SetBitmapScalingMode(image,BitmapScalingMode.HighQuality);
+        viewport.Children.Add(image);
+        double zoom=1,left=0,top=0;
+        Point? last=null;
+        Action layout=()=>{
+            double width=viewport.ActualWidth,height=viewport.ActualHeight;
+            double fit=Math.Min(width/source.PixelWidth,height/source.PixelHeight);
+            image.Width=source.PixelWidth*fit*zoom;
+            image.Height=source.PixelHeight*fit*zoom;
+            left=image.Width<=width?(width-image.Width)/2:Math.Max(width-image.Width,Math.Min(0,left));
+            top=image.Height<=height?(height-image.Height)/2:Math.Max(height-image.Height,Math.Min(0,top));
+            Canvas.SetLeft(image,left);Canvas.SetTop(image,top);
+            viewport.Cursor=zoom>1?Cursors.Hand:Cursors.Arrow;
+        };
+        viewport.SizeChanged+=delegate{layout();};
+        viewport.PreviewMouseWheel+=(sender,e)=>{
+            var pointer=e.GetPosition(viewport);
+            double next=Math.Max(1,Math.Min(12,zoom*Math.Pow(1.25,e.Delta/120.0)));
+            left=pointer.X-(pointer.X-left)*next/zoom;
+            top=pointer.Y-(pointer.Y-top)*next/zoom;
+            zoom=next;layout();e.Handled=true;
+        };
+        viewport.MouseLeftButtonDown+=(sender,e)=>{
+            if(e.ClickCount==2){zoom=1;layout();e.Handled=true;return;}
+            if(zoom>1&&viewport.CaptureMouse()){last=e.GetPosition(viewport);e.Handled=true;}
+        };
+        viewport.MouseMove+=(sender,e)=>{
+            if(!last.HasValue||!viewport.IsMouseCaptured)return;
+            var pointer=e.GetPosition(viewport);
+            left+=pointer.X-last.Value.X;top+=pointer.Y-last.Value.Y;
+            last=pointer;layout();e.Handled=true;
+        };
+        viewport.MouseLeftButtonUp+=(sender,e)=>{
+            if(viewport.IsMouseCaptured){viewport.ReleaseMouseCapture();e.Handled=true;}
+        };
+        viewport.LostMouseCapture+=delegate{last=null;};
+        return viewport;
     }
     Window PrintingWindow(Window owner){
         var d=Popup("Binder Wisp · Match with Scryfall",1040,818);
@@ -105,7 +232,7 @@ internal partial class MainApp {
         if(inspect!=null)inspect(d);
         return d.ShowDialog()==true?(ScryfallCard)d.Tag:null;
     }
-    void ShowPrinting(Window d,Card card,int remaining,Action<ScryfallCard> approve){
+    void ShowPrinting(Window d,Card card,int remaining,Action<ScryfallCard> approve,bool retryOnOpen=false,Action<ScryfallCard> autoApprove=null){
         var body=new DockPanel{Margin=new Thickness(23,19,23,19),Background=d.Background};d.Content=body;
         bool manualEntry=card.Source=="Manual entry";
         var header=Txt((manualEntry?"Choose the printing to add":"Which printing matches your scan?")+(remaining>0?"   ·   "+remaining+" remaining":""),23,"#F5F1FF",true);
@@ -116,6 +243,8 @@ internal partial class MainApp {
         var confirm=new Btn{Name="ConfirmPrinting",Content=manualEntry?"Select this printing":"Approve this printing",Style=StyleOf("Primary"),IsEnabled=false};
         var later=new Btn{Name="Later",Content=d.Owner==win?"Review later":"Cancel",IsCancel=true,Style=StyleOf("Flat")};
         Dock(buttons,confirm,System.Windows.Controls.Dock.Right);Dock(buttons,later,System.Windows.Controls.Dock.Left);
+        var retry=new Btn{Content="Retry recognition",Style=StyleOf("Flat"),Margin=new Thickness(8,0,0,0)};
+        Dock(buttons,retry,System.Windows.Controls.Dock.Left);
         var note=Txt("",12,"#C4C2D8");note.Margin=new Thickness(10,0,10,0);note.TextWrapping=TextWrapping.Wrap;buttons.Children.Add(note);
         Dock(body,buttons,System.Windows.Controls.Dock.Bottom);
         var left=new DockPanel{Margin=new Thickness(0,0,10,0)};
@@ -124,12 +253,15 @@ internal partial class MainApp {
         var frame=new Border{Background=Ink("#101116"),CornerRadius=new CornerRadius(10),Padding=new Thickness(9)};
         System.Windows.Media.Imaging.BitmapSource scanned=null;
         try{
-            scanned=Picture(cat.ImageOf(card),card.Rotation,940);
-            var photo=new FinishImage(){Source=scanned,Stretch=Stretch.Uniform,Cursor=Cursors.Hand,ToolTip="Click to zoom"};
-            RenderOptions.SetBitmapScalingMode(photo,BitmapScalingMode.HighQuality);
-            photo.MouseLeftButtonUp+=delegate{Try(()=>Zoom(d,card,card));};frame.Child=photo;
+            scanned=Picture(cat.ImageOf(card),card.Rotation,0);
+            frame.Child=ReviewScanViewport(scanned);
         }catch{frame.Child=Txt("Scan unavailable");}
 
+        string partner=string.IsNullOrEmpty(card.Source)||System.IO.Path.GetFileName(card.Source)!=card.Source?null:System.IO.Path.Combine(cat.Inbox,card.Source+".other");
+        bool pairedScan=System.IO.File.Exists(partner),otherSide=false;
+        var switchScan=new Btn{Content="View other scanned side",Style=StyleOf("Flat")};
+        if(pairedScan)Dock(left,switchScan,System.Windows.Controls.Dock.Bottom);
+        d.Resources.Remove("SelectedScanPath");
         var right=new DockPanel();
         var browse=new CheckBox{Name="BrowseSet",Content="Browse one set",Foreground=Ink("#DDD5F0"),Margin=new Thickness(0,0,0,8)};
         Dock(right,browse,System.Windows.Controls.Dock.Top);
@@ -236,6 +368,15 @@ internal partial class MainApp {
             rows=null;options.ItemsSource=null;confirm.IsEnabled=false;
             if(browse.IsChecked!=true){
                 string name=query.Text.Trim();
+                if(!pairedScan && !ScanBatch.IsWebcam(card.Source) && !force && autoApprove!=null && !cat.ReviewEveryScan && name==scannedName && name!="" && !string.IsNullOrWhiteSpace(card.Number)){
+                    try{
+                        var prints=await Task.Run(()=>PrintingBook.NamedPrintings(name,PrintingBook.SharedRead,card.Number));
+                        if(version!=serial)return;
+                        var exact=prints.Where(p=>p.English&&p.Valid(p.set)&&p.Fits(card)&&p.Key==ManaPool.Key(p.set,card.Number)&&
+                            (string.IsNullOrWhiteSpace(card.Set)||string.Equals(card.Set,p.set,StringComparison.OrdinalIgnoreCase))).GroupBy(p=>p.id).Select(g=>g.First()).ToList();
+                        if(exact.Count==1){autoApprove(exact[0]);return;}
+                    }catch(System.Net.WebException){}
+                }
                 if(!force && name==scannedName && card.AwaitingApproval && card.Reference!=null && card.Reference.English && card.Reference.SameDetails(card)){
                     options.ItemsSource=new[]{card.Reference};options.SelectedIndex=0;
                     note.Text="Suggested printing. Compare your scan, then approve. Choose Search to see other printings.";return;
@@ -270,10 +411,12 @@ internal partial class MainApp {
                     var prints=await Task.Run(()=>PrintingBook.NamedPrintings(searchName,PrintingBook.SharedRead,number));
                     if(version!=serial)return;
                     if(prints.Count==0){note.Text="No English printings match this search.";return;}
+
+
                     var ordered=prints.OrderByDescending(p=>p.Key==ManaPool.Key(card.Set,card.Number))
                         .ThenByDescending(p=>string.Equals(p.set,card.Set,StringComparison.OrdinalIgnoreCase))
                         .ThenByDescending(p=>evidence.Score(p))
-                        .ThenByDescending(p=>p.lang=="en").ToList();
+                        .ThenByDescending(p=>p.lang=="en").ThenByDescending(ScanBatch.Priority(card.Source)).ToList();
                     var other=number==null&&name==scannedName&&!prints.Any(p=>p.Fits(card))?byRules().Where(p=>!prints.Any(v=>v.id==p.id)).ToList():new List<ScryfallCard>();
                     options.ItemsSource=other.Concat(ordered).ToList();
                     if(options.Items.Count>0)options.SelectedIndex=0;
@@ -335,7 +478,40 @@ internal partial class MainApp {
             if(chosen==null||!chosen.Valid(browse.IsChecked==true?picker.Code:chosen.set))return;
             try{approve(chosen);}catch(Exception e){MessageBox.Show(d,e.Message,"Could not approve printing");}
         };
-        body.Loaded+=async delegate{await load(false);};
+        Func<Task> reread=async ()=>{
+            int version=++serial;
+            retry.IsEnabled=false;rows=null;options.ItemsSource=null;
+            note.Text="Retrying recognition using available scan and printing details.";
+            var setHint=browse.IsChecked==true?picker.Code:card.Set;
+            string nameHint,numberHint;
+            SplitPrintingQuery(query.Text.Trim(),out nameHint,out numberHint);
+            if(query.Text.Trim()==scannedName){nameHint=scannedName;numberHint=null;}
+            try{
+                var result=await Task.Run(()=>RecognizeAgain(card,otherSide?"":nameHint,otherSide?ScanBatch.SetCode(card.Source):setHint,otherSide?"":numberHint??card.Number,otherSide?partner:null));
+                if(version!=serial)return;
+                if(!pairedScan && result.Confident!=null && autoApprove!=null){autoApprove(result.Confident);return;}
+                var matches=result.Choices;
+                options.ItemsSource=matches;
+                if(matches.Count>0)options.SelectedIndex=0;
+                note.Text=matches.Count==0?"No printing found. Try editing the name or collector number and retry.":matches.Count+" possible printing(s). Check the image and approve the correct one.";
+            }catch(Exception e){if(version==serial)note.Text="Recognition could not finish. "+e.Message;}
+            finally{retry.IsEnabled=true;}
+        };
+        switchScan.Click+=async delegate{
+            try{
+                otherSide=!otherSide;
+                string path=otherSide?partner:cat.ImageOf(card);
+                scanned=Picture(path,otherSide?0:card.Rotation,0);
+                frame.Child=ReviewScanViewport(scanned);
+                d.Resources["SelectedScanPath"]=path;
+                switchScan.Content=otherSide?"Back to initially selected scan":"View other scanned side";
+                switchScan.IsEnabled=false;
+                await reread();
+            }catch(Exception e){note.Text="Could not display scan. "+e.Message;}
+            finally{switchScan.IsEnabled=true;}
+        };
+        retry.Click+=async delegate{await reread();};
+        body.Loaded+=async delegate{if(retryOnOpen)await reread();else await load(false);};
         body.Unloaded+=delegate{serial++;imageVersion++;cancelIndex.Cancel();};
     }
 }

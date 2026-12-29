@@ -49,7 +49,10 @@ internal partial class MainApp {
                     if(!File.Exists(path)||!PlainPath(path))continue;
                     using(var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read|FileShare.Delete)){
                         if(!ScanSharing.Matches(stream,null,file.Substring(0,64))){retained++;continue;}
-                        if(!commit(()=>File.Delete(path)))return "Catalog changed. Cleanup will resume.";
+                        if(!commit(()=>{
+                            if(path!=image&&File.Exists(path+".other")&&PlainPath(path+".other"))File.Delete(path+".other");
+                            File.Delete(path);
+                        }))return "Catalog changed. Cleanup will resume.";
                         if(path==image)deletedImages++;else deletedSources++;
                     }
                 }catch(IOException){retained++;}catch(UnauthorizedAccessException){retained++;}

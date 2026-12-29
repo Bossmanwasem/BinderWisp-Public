@@ -12,10 +12,10 @@ public sealed class ScryfallCard {
     public string oracle_id="";
     public string id="",set="",set_name="",collector_number="",name="",type_line="",rarity="",oracle_text="",artist="",mana_cost="",lang="";
     public Dictionary<string,string> image_uris;
-    public string[] finishes,color_identity;
+    public string[] finishes,color_identity,colors;
     public Dictionary<string,string> legalities;
     public string layout; public bool? HasFaceArt;
-    public class Face { public string name; public Dictionary<string,string> image_uris; public string oracle_text="",mana_cost="",type_line=""; }
+    public class Face { public string[] colors; public string name; public Dictionary<string,string> image_uris; public string oracle_text="",mana_cost="",type_line=""; }
     public Face[] card_faces;
     [ScriptIgnore]public string Key {get{return ManaPool.Key(set,collector_number);}}
     [ScriptIgnore]public string Rarity {get{return string.IsNullOrEmpty(rarity)?"":char.ToUpperInvariant(rarity[0])+rarity.Substring(1);}}
@@ -50,6 +50,7 @@ public sealed class ScryfallCard {
     }
     internal void Prepare(){
         if(card_faces!=null){
+            if(colors==null&&card_faces.Length>0&&card_faces.All(f=>f.colors!=null))colors=card_faces.SelectMany(f=>f.colors).Distinct().ToArray();
             if(string.IsNullOrWhiteSpace(type_line)&&card_faces.Length>0&&
                 card_faces.All(face=>face!=null&&!string.IsNullOrWhiteSpace(face.type_line)))
                 type_line=string.Join(" // ",card_faces.Select(face=>face.type_line).Distinct());
@@ -81,7 +82,8 @@ internal sealed class PrintingBook {
         if(cards.Any(c=>!c.Valid(code))||
             cards.Select(c=>c.id).Distinct().Count()!=count)throw new InvalidDataException("Incomplete Scryfall set.");
     }
-    internal List<ScryfallCard> Local(string code){
+    internal List<ScryfallCard> Local(string code){lock(sets)return ReadLocalSet(code);}
+    List<ScryfallCard> ReadLocalSet(string code){
         if(!SetDirectory.Valid(code))return null;
         List<ScryfallCard> list;
         if(!sets.TryGetValue(code,out list)){
@@ -96,7 +98,7 @@ internal sealed class PrintingBook {
         }
         return list;
     }
-    internal void Use(string code,List<ScryfallCard> cards){sets[code]=cards;}
+    internal void Use(string code,List<ScryfallCard> cards){lock(sets)sets[code]=cards;}
     internal static List<ScryfallCard> Fetch(string code,Func<string,string> read){
         if(!SetDirectory.Valid(code))throw new ArgumentException("Select a set.");
         string url="https://api.scryfall.com/cards/search?order=set&q=e%3A"+code.ToLowerInvariant()+"&unique=prints&include_extras=true&include_variations=true";

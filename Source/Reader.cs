@@ -170,7 +170,11 @@ internal static class Reader {
         }
         return null;
     }
-    public static Card Read(byte[] data,int? rotation,PrintingBook book=null,string batchSet=null,string land=null){
+    public static Card Read(byte[] data,int? rotation,PrintingBook book=null,string batchSet=null,string land=null,string sourceFile=null){
+        var card=ReadCore(data,rotation,book,batchSet,land);
+        if(sourceFile!=null)card.Source=Path.GetFileName(sourceFile);return card;
+    }
+    static Card ReadCore(byte[] data,int? rotation,PrintingBook book,string batchSet,string land){
         using(var ms=new MemoryStream(data))using(var source=new Bitmap(ms)){
             if(book!=null){var result=ReadPrinting(source,rotation,book,batchSet,land);if(result!=null)return result;}
             var engine=OcrEngine.TryCreateFromUserProfileLanguages();

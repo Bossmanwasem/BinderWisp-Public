@@ -18,6 +18,7 @@ CloseApplications=yes
 [Files]
 Source: "BinderWispPublic.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "Source\Keyrune-License.md"; DestDir: "{app}"
+Source: "Source\Recognition\*"; DestDir: "{app}\Recognition"; Flags: ignoreversion
 [Icons]
 Name: "{userprograms}\BinderWisp Public"; Filename: "{app}\BinderWispPublic.exe"
 [Run]

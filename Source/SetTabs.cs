@@ -12,7 +12,7 @@ internal partial class MainApp {
     static readonly string[] tabOrder={"All types","Commander",PauperType,"Creature","Artifact","Enchantment","Instant","Sorcery","Land","Planeswalker","Battle","Kindred","Token","Other"};
     static readonly Regex typeWords=new Regex(@"\b(Artifact|Battle|Creature|Enchantment|Instant|Land|Planeswalker|Sorcery|Kindred|Tribal|Token)\b",
         RegexOptions.IgnoreCase|RegexOptions.CultureInvariant|RegexOptions.Compiled);
-    static IEnumerable<string> CardTypes(string line){
+    internal static IEnumerable<string> CardTypes(string line){
         // Subtypes such as Land's "Island" must not create extra type matches.
         var found=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach(var face in (line??"").Split(new[]{" // "},StringSplitOptions.None)){

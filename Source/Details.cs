@@ -232,12 +232,12 @@ internal partial class MainApp {
             try{
                 var r=await Task.Run(()=>{
                     var bytes=File.ReadAllBytes(cat.ImageOf(scan));var hint=ScanBatch.SetCode(scan.Source);
-                    return cat.IdentifyArtwork(bytes,Reader.Read(bytes,scan.Rotation,cat.Book,hint,ScanBatch.Land(scan.Source)),hint,ScanBatch.Land(scan.Source),false);
+                    return cat.IdentifyArtwork(bytes,Reader.Read(bytes,scan.Rotation,cat.Book,hint,ScanBatch.Land(scan.Source),scan.Source),hint,ScanBatch.Land(scan.Source),false);
                 });
 
                 r.Name=oracleTags.CorrectTitle(r.Name);
                 if(ScanBatch.SetCode(scan.Source)!=""&&code.Code!=""){r.Set=code.Code;r.Review=Reader.NeedsReview(r);}
-                r=cat.ReviewScan(r);c.ArtReview=r.ArtReview;c.Reference=r.Reference;c.MatchNeeded=r.MatchNeeded;c.AwaitingApproval=r.AwaitingApproval;
+                r.Source=scan.Source;r=cat.ReviewScan(r);c.ArtReview=r.ArtReview;c.Reference=r.Reference;c.MatchNeeded=r.MatchNeeded;c.AwaitingApproval=r.AwaitingApproval;
                 name.Text=r.Name;code.Code=r.Set;num.Text=r.Number;line.Text=r.Type;rarityBox.SelectedItem=r.Rarity==""?"Unknown":r.Rarity;
                 scan.Text=read.Text=r.Text;review.IsChecked=r.NeedsAttention;marker();scroll.ScrollToTop();
             }catch(Exception e){MessageBox.Show(d,e.Message,"Could not read scan");}

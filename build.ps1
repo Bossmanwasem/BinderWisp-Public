@@ -21,3 +21,6 @@ if($LASTEXITCODE){throw 'Build failed'}
 
 
 
+$recognition = Join-Path (Split-Path -Parent (Resolve-Path $output)) 'Recognition'
+New-Item -Path $recognition -ItemType Directory -Force | Out-Null
+Copy-Item Source\Recognition\* $recognition -Force

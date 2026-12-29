@@ -76,6 +76,7 @@
      <Button Name="SelectCards" Margin="0,0,12,0" Content="Select cards"/>
      <Button Name="AddByHand" Content="Add card" Margin="0,0,8,0"/>
      <Button Name="Import" Margin="0,0,12,0" ToolTip="Import PDF or image files"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Icon}" Text="&#xE8E5;"/><TextBlock Text="Import files"/></StackPanel></Button>
+     <Button Name="Webcam" Content="Webcam scan" Style="{StaticResource Flat}"/>
      <Button Name="Scan" Style="{StaticResource Primary}" ToolTip="600 dpi · Color · Single-sided. Shift-click for Epson settings."><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Icon}" Text="&#xE8FE;"/><TextBlock Text="Scan cards"/></StackPanel></Button>
     </StackPanel>
    </DockPanel>
@@ -83,16 +84,18 @@
    <Border Background="#162522" BorderBrush="#344545" BorderThickness="0,0,0,1">
     <DockPanel><ProgressBar Name="MusicProgress" DockPanel.Dock="Bottom" Height="3" BorderThickness="0" Background="#31423E" Foreground="#67E8AF" Maximum="1"/>
      <Grid Height="54" Margin="20,0"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
-      <Button Name="MusicOpen" HorizontalContentAlignment="Left" Style="{StaticResource Flat}" ToolTip="Open Music" AutomationProperties.Name="Open Music">
+      <Button Name="MusicOpen" HorizontalContentAlignment="Left" Style="{StaticResource Flat}" ToolTip="Open YouTube" AutomationProperties.Name="Open YouTube">
        <DockPanel><Grid Width="36" Height="36" Margin="0,0,10,0" Background="#234338"><TextBlock Text="&#xE189;" FontFamily="Segoe MDL2 Assets" VerticalAlignment="Center" HorizontalAlignment="Center"/><Image Name="MusicArt" Stretch="UniformToFill"/></Grid>
-        <StackPanel VerticalAlignment="Center"><TextBlock Name="MusicTrack" Text="YouTube Music" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/><TextBlock Name="MusicArtist" Text="Choose music" Foreground="#A3BEB1" FontSize="11" TextTrimming="CharacterEllipsis"/></StackPanel></DockPanel>
+        <StackPanel VerticalAlignment="Center"><TextBlock Name="MusicTrack" Text="YouTube" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/><TextBlock Name="MusicArtist" Text="Browse videos" Foreground="#A3BEB1" FontSize="11" TextTrimming="CharacterEllipsis"/></StackPanel></DockPanel>
       </Button>
       <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center"><Button Name='MusicShuffle' Content='&#xE8B1;' FontFamily='Segoe MDL2 Assets' Width='38' Height='34' Padding='0' Margin='2,0' HorizontalContentAlignment='Center' IsEnabled='False' ToolTip='Shuffle' AutomationProperties.Name='Shuffle' Style='{StaticResource Flat}'/><Button Name='MusicPrev' Content='&#xE892;' FontFamily='Segoe MDL2 Assets' Width='38' Height='34' Padding='0' Margin='2,0' HorizontalContentAlignment='Center' IsEnabled='False' ToolTip='Previous track' AutomationProperties.Name='Previous track' Style='{StaticResource Flat}'/><Button Name='MusicToggle' Content='&#xE768;' FontFamily='Segoe MDL2 Assets' Width='38' Height='34' Padding='0' Margin='2,0' HorizontalContentAlignment='Center' IsEnabled='False' ToolTip='Play' AutomationProperties.Name='Play' Style='{StaticResource Flat}' Background="#32634F"/><Button Name='MusicNext' Content='&#xE893;' FontFamily='Segoe MDL2 Assets' Width='38' Height='34' Padding='0' Margin='2,0' HorizontalContentAlignment='Center' IsEnabled='False' ToolTip='Next track' AutomationProperties.Name='Next track' Style='{StaticResource Flat}'/><Button Name='MusicRepeat' Content='&#xE8EE;' FontFamily='Segoe MDL2 Assets' Width='38' Height='34' Padding='0' Margin='2,0' HorizontalContentAlignment='Center' IsEnabled='False' ToolTip='Repeat' AutomationProperties.Name='Repeat' Style='{StaticResource Flat}'/>      </StackPanel><StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center"><TextBlock Name="MusicTime" FontSize="12" VerticalAlignment="Center" Foreground="#B8C9BF"/><Button Name="MusicSource" Content="Connect" Margin="10,0,0,0" ToolTip="Choose playback source" Style="{StaticResource Flat}"/></StackPanel>
      </Grid></DockPanel></Border></StackPanel>  <Grid Grid.Row="1">
-   <Grid.ColumnDefinitions><ColumnDefinition Width="222"/><ColumnDefinition/></Grid.ColumnDefinitions>
+   <Grid.ColumnDefinitions><ColumnDefinition Width="3*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="0"/></Grid.ColumnDefinitions>
+   <Grid Grid.Column="0"><Grid.ColumnDefinitions><ColumnDefinition Width="222"/><ColumnDefinition/></Grid.ColumnDefinitions>
    <Border Background="#192424" BorderBrush="#344545" BorderThickness="0,0,1,0" Padding="14,27,14,18">
     <DockPanel>
      <Expander Header="Settings" DockPanel.Dock="Bottom" Foreground="#DECBA7" Margin="4,8,0,0"><StackPanel>
+      <Button Name="RecognitionSetup" Content="Local recognition settings" Style="{StaticResource Flat}"/>
       <Button Name="StorageSetup" Content="Storage settings" Style="{StaticResource Flat}"/>
       <CheckBox Name="ReviewEveryScan" Content="Review every scan" Margin="6,5" Foreground="#E2E7EA" ToolTip="When off, only uncertain matches need approval. Applies to new scans and rereads."/>
       <Button Name="Prices" Style="{StaticResource Flat}" ToolTip="Refresh Mana Pool prices. Shift-click to open a saved singles JSON export."><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Icon}" Text="&#xE72C;"/><TextBlock Name="PriceAction" Text="Refresh prices"/></StackPanel></Button>
@@ -106,6 +109,7 @@
      <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><StackPanel>
      
      <Expander Header="Collection" IsExpanded="True" Foreground="#DDD4F4" FontWeight="SemiBold"><StackPanel><StackPanel Name="CollectionNav" Margin="8,5,0,4"/>
+     <Button Name="RetryReview" Visibility="Collapsed" Style="{StaticResource Flat}" Content="Retry recognition" ToolTip="Reread pending scans using their saved printing details"/>
      <Button Name="Verify" Visibility="Collapsed" Style="{StaticResource Flat}" Foreground="#DECBA7" Content="Review matches" ToolTip="Check pending scans against Scryfall and review uncertain matches"/>
      <Button Name="Compare" DockPanel.Dock="Top" Visibility="Collapsed" Style="{StaticResource Flat}" Foreground="#DECBA7" Content="Compare scans" ToolTip="Review possible duplicate cards"/>
      <Expander Header="Sets" IsExpanded="False" Foreground="#DECBA7" Margin="6,22,0,0"><StackPanel Name="Sets" Margin="10,6,0,0"/></Expander>
@@ -124,6 +128,7 @@
       <TextBlock Name="Coverage" FontSize="13" Foreground="#B2B2C6" Margin="0,5,0,0" TextAlignment="Right"/>
      </StackPanel>
     </Grid>
+    <WrapPanel Name="DeckRatings" DockPanel.Dock="Top" Visibility="Collapsed" Margin="0,0,0,6"/>
     <StackPanel Name="ArchPanel" DockPanel.Dock="Top" Visibility="Collapsed" Margin="0,0,0,10">
       <TextBlock Name="ArchStatus" Text="" Foreground="#C1CBDA" TextWrapping="Wrap" Margin="2,5"/>
       <ScrollViewer MaxHeight="115" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"><StackPanel Name="ArchShelf" Orientation="Horizontal"/></ScrollViewer>
@@ -171,6 +176,7 @@
       <TextBlock Style="{StaticResource Icon}" IsHitTestVisible="False" Text="&#xE721;" Foreground="#A9AABD" Margin="15,0,0,0" HorizontalAlignment="Left"/>
       <Button Name="Clear" Style="{StaticResource Flat}" FontFamily="Segoe MDL2 Assets" FontSize="12" Content="&#xE711;" HorizontalAlignment="Right"/>
      </Grid>
+     <Button Name="SearchList" Content="Search list" Height="42" Margin="0,0,10,8" ToolTip="Paste one card name per line"/>
      <ComboBox Name="Types" Width="145" Height="42" Margin="0,0,10,8"/>
      <ComboBox Name="Rarity" Width="130" Height="42" Margin="0,0,10,8"/>
      <ComboBox Name="Sort" Width="162" Height="42" Margin="0,0,5,8"/>
@@ -178,6 +184,7 @@
     <Border Name="SelectionBar" DockPanel.Dock="Top" Visibility="Collapsed" Margin="0,1,6,12" Background="#293D36" CornerRadius="9" Padding="12,6,6,6">
      <DockPanel>
       <Button Name="MoveCards" DockPanel.Dock="Right" Content="Move…" Padding="16,7" Style="{StaticResource Primary}"/>
+      <Button Name="RemoveSelected" DockPanel.Dock="Right" Content="Remove selected" Visibility="Collapsed" Padding="12,7" Background="#872F42" Foreground="White" BorderBrush="#B74D61"/>
       <Button Name="DeleteSelected" DockPanel.Dock="Right" Content="Delete permanently" Visibility="Collapsed" Padding="12,7" Background="#872F42" Foreground="White" BorderBrush="#B74D61"/>
       <Button Name="ClearSelection" DockPanel.Dock="Right" Content="Clear" Margin="0,0,6,0" Style="{StaticResource Flat}" Padding="10,7"/>
       <Button Name="SelectResults" DockPanel.Dock="Right" Content="Select all results" Style="{StaticResource Flat}" Foreground="#D0BDFF" Padding="10,7" ToolTip="Include all pages of the current search"/>
@@ -189,7 +196,8 @@
      <TextBlock Name="Status" Foreground="#A7A8BA" FontSize="13" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
     </DockPanel>
     <Grid>
-     <ScrollViewer Name="Scroll" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" PanningMode="VerticalOnly"><WrapPanel Name="Tiles"/></ScrollViewer>
+     <DockPanel><StackPanel Name="DeckInspect" DockPanel.Dock="Left" Width="185" Margin="0,4,18,0" Visibility="Collapsed"/>
+     <ScrollViewer Name="Scroll" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" PanningMode="VerticalOnly"><WrapPanel Name="Tiles"/></ScrollViewer></DockPanel>
      <StackPanel Name="Empty" VerticalAlignment="Center" HorizontalAlignment="Center">
       <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE8B9;" HorizontalAlignment="Center" FontSize="36" Foreground="#AD96F2"/>
       <TextBlock Name="EmptyTitle" FontSize="21" HorizontalAlignment="Center" Margin="0,15,0,6" FontWeight="SemiBold"/>
@@ -197,13 +205,21 @@
      </StackPanel>
     </Grid>
    </DockPanel>
-   <DockPanel Name="MusicPage" Grid.Column="1" Margin="24,16" Visibility="Collapsed">
+   <ScrollViewer Name="InsightsPage" Grid.Column="1" Margin="24,16" Visibility="Collapsed" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto"><StackPanel Name="InsightsCharts" Margin="0,0,10,0"/></ScrollViewer>
+   </Grid>
+   <GridSplitter Name="VideoDivider" Grid.Column="1" Width="8" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+       ResizeDirection="Columns" ResizeBehavior="PreviousAndNext" Cursor="SizeWE" KeyboardIncrement="12"
+       Focusable="True" Visibility="Collapsed" ToolTip="Drag to resize the video pane" AutomationProperties.Name="Resize video pane">
+    <GridSplitter.Style><Style TargetType="GridSplitter"><Setter Property="Background" Value="#344545"/>
+     <Style.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="#82BFA9"/></Trigger>
+     <Trigger Property="IsKeyboardFocused" Value="True"><Setter Property="Background" Value="#82BFA9"/></Trigger></Style.Triggers>
+    </Style></GridSplitter.Style>
+   </GridSplitter>
+   <DockPanel Name="MusicPage" Grid.Column="2" Margin="24,16" Visibility="Collapsed">
     <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
-     <Button Name="MusicAccount" DockPanel.Dock="Right" Content="Account playback ↗" ToolTip="Use the external player for Google account playback" Style="{StaticResource Flat}"/>
-     <TextBlock Text="YouTube Music" FontSize="26" FontWeight="SemiBold" VerticalAlignment="Center"/>
+     <Button Name="VideoExpand" Content="Open YouTube" Style="{StaticResource Flat}" HorizontalAlignment="Stretch"/>
     </DockPanel>
     <Grid Name="MusicViewport"/>
    </DockPanel>  </Grid>
  </Grid>
 </Window>
-

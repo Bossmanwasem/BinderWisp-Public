@@ -107,9 +107,25 @@ public partial class Catalog {
     internal ArtIndex Artwork {get{lock(this){return art??(art=new ArtIndex(ScryfallFolder));}}}
     internal List<ArtIndex.Hit> VisualMatches(byte[] bytes,Card c,string setHint,string land=null){
         Artwork.Prepare(this);
-        return Artwork.Search(bytes,c,setHint,null,land);
+        var hits=Artwork.Search(bytes,c,setHint,null,land);
+        if(!LocalRecognition.Ready)return hits;
+        var priority=ScanBatch.Priority(c.Source);
+        var known=Artwork.KnownPrints().Concat(Live.Where(x=>x.Verified).Select(x=>x.Reference))
+            .Where(p=>p!=null && p.English&&ScanBatch.Allows(p,land)).GroupBy(p=>p.id).ToDictionary(g=>g.Key,g=>g.First());
+        var ranked=LocalRecognition.Run(ScryfallFolder,bytes,c.Rotation,null,known.Values,known.Keys.ToArray());
+        var rank=ranked.Select((id,i)=>new {id,i}).ToDictionary(x=>x.id,x=>x.i);
+        hits=hits.OrderByDescending(h=>h.Number&&h.Set).ThenByDescending(h=>h.Set)
+            .ThenByDescending(h=>h.Number).ThenByDescending(h=>h.Language).ThenByDescending(h=>h.Year)
+            .ThenByDescending(h=>h.Rules).ThenBy(h=>rank.ContainsKey(h.Print.id)?rank[h.Print.id]:int.MaxValue).ToList();
+        foreach(string id in ranked.Where(known.ContainsKey).OrderByDescending(id=>priority(known[id]))){
+            ScryfallCard print;
+            if(!known.TryGetValue(id,out print)||!ScanBatch.Allows(print,land)||hits.Any(h=>h.Print.id==id))continue;
+            hits.Add(new ArtIndex.Hit{Print=print,Distance=100,LocalAI=true});
+        }
+        return hits;
     }
     internal Card IdentifyArtwork(byte[] bytes,Card scan,string batchSet,string land=null,bool autoRotate=true){
+
         var code=string.IsNullOrEmpty(batchSet)?scan.Set:batchSet;
         if(scan.Reference==null&&Book!=null&&SetDirectory.Valid(code??"")&&!string.IsNullOrWhiteSpace(scan.Number)){
             var rows=Book.Local(code);
@@ -123,7 +139,7 @@ public partial class Catalog {
             var flipped=scan.Copy();flipped.Rotation=(scan.Rotation+180)%360;
             var opposite=VisualMatches(bytes,flipped,batchSet,land);
             if(opposite.Count>0&&(hits.Count==0||opposite.Min(h=>h.Distance)+3<hits.Min(h=>h.Distance))){
-                var reread=Reader.Read(bytes,flipped.Rotation,Book,batchSet,land);
+                var reread=Reader.Read(bytes,flipped.Rotation,Book,batchSet,land,scan.Source);
                 return IdentifyArtwork(bytes,reread,batchSet,land,false);
             }
         }
@@ -145,7 +161,7 @@ public partial class Catalog {
     public bool ReviewEveryScan;
     internal Card ReviewScan(Card scan){
         if(Book!=null)scan=Book.Check(scan);
-        if(ReviewEveryScan||scan.NeedsAttention||scan.MatchNeeded||!string.IsNullOrEmpty(scan.ArtReview))scan.RequireApproval();
+        if(ScanBatch.IsWebcam(scan.Source)||ReviewEveryScan||scan.NeedsAttention||scan.MatchNeeded||!string.IsNullOrEmpty(scan.ArtReview))scan.RequireApproval();
         return scan;
     }
     public List<Card> Import(string path,Action<string> status){
@@ -161,7 +177,7 @@ public partial class Catalog {
         foreach(var bytes in Reader.Pages(data,Path.GetExtension(path).ToLowerInvariant()==".pdf")){
             n++;status("Reading "+Path.GetFileName(path)+"   /   Page "+n);
             Card c;
-            try{c=Reader.Read(bytes,null,Book,batchSet,ScanBatch.Land(path));}
+            try{c=Reader.Read(bytes,null,Book,batchSet,ScanBatch.Land(path),path);}
             catch(Exception e){c=new Card{Review=true,Text="OCR unavailable. "+e.Message};}
             if(Book!=null)try{c=IdentifyArtwork(bytes,c,batchSet,ScanBatch.Land(path));}catch(IOException){status("Artwork index unavailable. Using scan text.");}
             c.Id=key+"-"+n;c.Source=Path.GetFileName(path);c.Page=n;c.Added=DateTime.UtcNow;
@@ -187,7 +203,7 @@ public partial class Catalog {
         int merged=0;bool changed=false;
         foreach(var original in input){
             var card=Book==null?original:Book.Check(original);
-            if(Book!=null&&!ReviewEveryScan&&!original.Removed&&original.AwaitingApproval&&original.Reference==null&&!string.IsNullOrEmpty(original.ArtReview)&&!string.IsNullOrWhiteSpace(original.Number)){
+            if(Book!=null&&!ScanBatch.IsWebcam(original.Source)&&!ReviewEveryScan&&!original.Removed&&original.AwaitingApproval&&original.Reference==null&&!string.IsNullOrEmpty(original.ArtReview)&&!string.IsNullOrWhiteSpace(original.Number)){
                 var rows=Book.Local(original.Set??"");
                 if(rows!=null){
                     var matches=rows.Where(p=>p.English&&p.Key==ManaPool.Key(original.Set,original.Number)&&p.Fits(original)).Take(2).ToList();
